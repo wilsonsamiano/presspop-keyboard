@@ -709,9 +709,10 @@ object Dictionary {
     private const val DOUBLED_LETTER_COST = 0.4f
     private const val FREQUENCY_WEIGHT = 0.5f
     // Space applies a fix by itself only when it is at most one slip
-    // away, is a common word (top 6,000), and beats the next candidate
-    // by 0.2, or by 0.1 when that candidate is a far rarer word.
-    private const val CONFIDENT_MAX_DISTANCE = 1f
+    // (or two neighbouring-key slips, "tgjs" -> "this") away, is a
+    // common word (top 6,000), and beats the next candidate by 0.2,
+    // or by 0.1 when that candidate is a far rarer word.
+    private const val CONFIDENT_MAX_DISTANCE = 1.2f
     private const val CONFIDENT_MAX_RANK = 6000
     private const val CONFIDENT_MARGIN = 0.2f
     private const val CONFIDENT_RARE_MARGIN = 0.1f
@@ -723,7 +724,8 @@ object Dictionary {
         "smh", "rn", "tmrw", "tmr", "bday", "convo", "hmm", "hmmm", "woah", "whoa", "async",
         "npm", "plz", "pls", "gonna", "wanna", "gotta", "kinda", "sorta", "dunno",
         "lemme", "gimme", "yall", "ya", "yep", "nope", "nah", "yay", "ugh", "uhh",
-        "haha", "hahaha", "lolol", "xd", "jk", "np", "ty", "tysm", "ok", "okk", "kk"
+        "haha", "hahaha", "lolol", "xd", "jk", "np", "ty", "tysm", "ok", "okk", "kk",
+        "wyd", "hbu", "wbu", "bff", "tmi", "ily", "ngl", "istg", "ofc", "obv", "afaik", "fwiw"
     )
 
     private fun weightedDistance(
@@ -1005,7 +1007,9 @@ object Dictionary {
         if (w in wordSet) return null // already a real word: do not "correct" it
         if (extra.any { it.lowercase() == w }) return null // already a personal word
 
-        val limit = if (w.length <= 4) 1f else 2f
+        // 1.2 for short words: two neighbouring-key slips ("tgjs" for
+        // "this", Wilson, Dec 14, 2026) are still one word away.
+        val limit = if (w.length <= 4) 1.2f else 2f
         val maxLenGap = limit.toInt()
         val rankScale = ln(1f + wordSet.size)
         val boostLower = HashSet<String>()
