@@ -122,14 +122,16 @@ class PressPopIME : InputMethodService() {
     private var lastCorrectedLearns: Boolean = true
 
     // Code 49 (Wilson, Nov 18, 2026): autocorrect mode, set in the
-    // app. Off (default) = suggest only, the code 44 behaviour:
+    // app. Dec 14, 2026: auto-replace is now the default, and it
+    // replaces confident fixes only (see shouldAutoReplace).
+    // Off = suggest only, the code 44 behaviour:
     // the word stays as typed and the fix waits in the strip.
     // On = auto-replace on Space / Enter, with the typed word in
     // the left slot and on Backspace to undo. Read live, so a
     // change in the app applies on the next word.
     private fun autoReplaceOn(): Boolean =
         getSharedPreferences("presspop_settings", MODE_PRIVATE)
-            .getBoolean("autocorrect_auto", false)
+            .getBoolean("autocorrect_auto", true)
 
     // Code 49: after a letter or a Delete, read the whole word
     // before the cursor back into the keyboard view, so a word
@@ -658,6 +660,7 @@ class PressPopIME : InputMethodService() {
         }
 
         keyboardView.onKey = { key ->
+            lastKeyboardEditAt = SystemClock.uptimeMillis()
             if (gifMode) {
                 handleGifKey(key)
             } else {
@@ -911,12 +914,14 @@ class PressPopIME : InputMethodService() {
                             // sends Enter. Password fields are
                             // exempt, as with auto-capitalization.
                             val enterWord = keyboardView.typedWord
-                            val enterType = currentInputEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
-                            val enterVariation = enterType and InputType.TYPE_MASK_VARIATION
-                            val isPasswordField = enterVariation ==
-                                InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                                enterVariation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                            if (enterWord.isNotEmpty() && !isPasswordField) {
+                            // Dec 14, 2026: the full password check
+                            // (isPasswordField). This used its own
+                            // two-type check, which missed web
+                            // password fields (Chrome / WebView
+                            // logins), so Enter there could turn a
+                            // password's "i" into "I" or "dont"
+                            // into "don't", and learn it.
+                            if (enterWord.isNotEmpty() && !isPasswordField()) {
                                 // Code 44: same field-word rule as
                                 // Space — see handleSpace. The
                                 // pronoun-I / rank / contraction /
@@ -977,7 +982,11 @@ class PressPopIME : InputMethodService() {
                                     val enterCorrection = if (enterSplit != null &&
                                         (enterFixedWord == null || Dictionary.isCommonSplit(enterSplit))
                                     ) enterSplit else enterFixedWord
-                                    if (enterCorrection != null && autoReplaceOn()) {
+                                    if (enterCorrection != null && shouldAutoReplace(
+                                            enterCheckWord, enterCorrection,
+                                            predictedNext(contextWordsBeforeCurrent())
+                                        )
+                                    ) {
                                         // Code 49, auto-replace mode:
                                         // same as Space — swap now,
                                         // undo from the left slot or
@@ -1033,6 +1042,7 @@ class PressPopIME : InputMethodService() {
         }
 
         keyboardView.onSwipeWord = { word ->
+            lastKeyboardEditAt = SystemClock.uptimeMillis()
             // Code 44: a swiped word supersedes any pending
             // correction suggestion from an earlier word.
             pendingCorrection = null
@@ -1046,13 +1056,9 @@ class PressPopIME : InputMethodService() {
             // is automatically a fresh, separate word. Password
             // fields are the one exception: a trailing space there
             // would corrupt the password, so they get the word only.
-            val inputType = currentInputEditorInfo?.inputType
-                ?: InputType.TYPE_CLASS_TEXT
-            val variation = inputType and InputType.TYPE_MASK_VARIATION
-            val isPassword = variation ==
-                InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                variation ==
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            // Dec 14, 2026: the full password check, which also
+            // covers web password fields (see Enter above).
+            val isPassword = isPasswordField()
             // Contraction expansion, code 21: a swiped
             // "dont" becomes "don't", always lowercase.
             val swipedBase = Dictionary.CONTRACTIONS[word.lowercase()] ?: word
@@ -1126,6 +1132,7 @@ class PressPopIME : InputMethodService() {
         // past a word boundary, and never breaks
         // typing if the field cannot report text.
         keyboardView.onDeleteWord = {
+            lastKeyboardEditAt = SystemClock.uptimeMillis()
             try {
                 val ic = currentInputConnection
                 val before = ic?.getTextBeforeCursor(100, 0)?.toString() ?: ""
@@ -1147,6 +1154,11 @@ class PressPopIME : InputMethodService() {
             } catch (e: Exception) {
                 // Deleting a word must never break typing.
             }
+            // Dec 14, 2026: the word in progress is gone with it.
+            pendingCorrection = null
+            lastCorrected = null
+            keyboardView.setTypedWord("")
+            updateAutoShift()
         }
 
         keyboardView.onCursorMove = { delta ->
@@ -1659,6 +1671,44 @@ class PressPopIME : InputMethodService() {
         }
     }
 
+    // Confident autocorrect (Wilson, Dec 14, 2026: "Only confident
+    // fixes, one-tap undo"). Auto-replace mode (code 49) used to
+    // swap in ANY correction it found, which is why it was risky
+    // to leave on; now it swaps only a fix that is clearly right
+    // (teh -> the, realy -> really, "inthe" -> "in the"), and
+    // anything less sure stays a one-tap suggestion in the strip,
+    // exactly as in suggest-only mode. The typed word stays in the
+    // left slot and on Backspace to undo, as before. Never in a
+    // password, email, URL or search-filter field, and never for a
+    // capitalized word mid-sentence, which is most likely a name.
+    private fun autocorrectAllowed(): Boolean {
+        if (isPasswordField()) return false
+        val type = currentInputEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
+        if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        return when (type and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_TEXT_VARIATION_FILTER -> false
+            else -> true
+        }
+    }
+
+    private fun shouldAutoReplace(typed: String, correction: String, boost: List<String>): Boolean {
+        if (!autoReplaceOn() || typed.isEmpty() || !autocorrectAllowed()) return false
+        if (typed[0].isUpperCase()) {
+            val before = try {
+                currentInputConnection?.getTextBeforeCursor(typed.length + 64, 0)?.toString()
+            } catch (e: Exception) {
+                null
+            } ?: return false
+            if (!isCapitalizeStart(before.dropLast(typed.length.coerceAtMost(before.length)))) return false
+        }
+        if (' ' in correction) return Dictionary.isCommonSplit(correction)
+        val sure = Dictionary.confidentCorrection(typed, personal.allPersonalWords(), boost)
+        return sure != null && sure.equals(correction, ignoreCase = true)
+    }
+
     // Backspace: if text is highlighted, one tap deletes the whole
     // selection — the old code only ever deleted one character before
     // the cursor (deleteSurroundingText ignores a selection), so a
@@ -1726,6 +1776,22 @@ class PressPopIME : InputMethodService() {
         updateAutoShift()
     }
 
+    // Dec 14, 2026: a double-tapped Space only becomes ". " right
+    // after a word or a number ("hi  " -> "hi. "). After a comma or
+    // another mark it gave "hi,. ", and at the start of a field a
+    // lone ". " — Gboard and iOS just type the second space there.
+    private fun endsWithWordThenSpaces(ic: android.view.inputmethod.InputConnection): Boolean {
+        val before = try {
+            ic.getTextBeforeCursor(32, 0)?.toString()
+        } catch (e: Exception) {
+            null
+        } ?: return false
+        val trimmed = before.trimEnd(' ')
+        if (trimmed.length == before.length || trimmed.isEmpty()) return false
+        val last = trimmed.last()
+        return last.isLetterOrDigit() || last == '\'' || last == '"' || last == ')'
+    }
+
     private fun handleSpace() {
         val ic = currentInputConnection ?: return
         val word = keyboardView.typedWord
@@ -1741,7 +1807,9 @@ class PressPopIME : InputMethodService() {
         // always lands directly after the word, however many
         // spaces are trailing. Falls back to deleting one space
         // if the field cannot report the text before the cursor.
-        if (word.isEmpty() && now - lastSpaceTap < 400) {
+        if (word.isEmpty() && now - lastSpaceTap < 400 && !isPasswordField() &&
+            endsWithWordThenSpaces(ic)
+        ) {
             var spacesToDelete = 1
             try {
                 val before = ic.getTextBeforeCursor(32, 0)?.toString()
@@ -1896,7 +1964,9 @@ class PressPopIME : InputMethodService() {
                 val correction = if (split != null &&
                     (fixedWord == null || Dictionary.isCommonSplit(split))
                 ) split else fixedWord
-                if (correction != null && autoReplaceOn()) {
+                if (correction != null &&
+                    shouldAutoReplace(checkWord, correction, predictedNext(contextWordsBeforeCurrent()))
+                ) {
                     // Code 49, auto-replace mode: swap the whole
                     // field word for the correction now. The typed
                     // word goes in the left slot, and Backspace or
@@ -2231,6 +2301,7 @@ class PressPopIME : InputMethodService() {
     }
 
     private fun onSuggestionTapped(index: Int) {
+        lastKeyboardEditAt = SystemClock.uptimeMillis()
         if (isPasswordField()) return
         val ic = currentInputConnection ?: return
         val view = suggestionViews.getOrNull(index) ?: return
@@ -2437,11 +2508,7 @@ class PressPopIME : InputMethodService() {
         // space and left it as the "typed word", so the
         // next letter joined onto it. Password fields
         // are exempt, as with swipe auto-space.
-        val compType = currentInputEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
-        val compVariation = compType and InputType.TYPE_MASK_VARIATION
-        val compIsPassword = compVariation ==
-            InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-            compVariation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        val compIsPassword = isPasswordField()
         ic.commitText(finalSuggestion + if (compIsPassword) "" else " ", 1)
         if (keyboardView.shiftOn && !keyboardView.shiftLock) {
             keyboardView.shiftOn = false
@@ -2619,6 +2686,51 @@ class PressPopIME : InputMethodService() {
         }
     }
 
+    // Cursor moved by the user (Dec 14, 2026). Tapping somewhere
+    // else in the text, dragging a selection handle, or moving the
+    // cursor with the space bar used to leave the old word in
+    // progress behind: the strip kept suggesting for it, Shift kept
+    // its old state, and the next Space could apply that word's
+    // fix at the new spot (deleting a space there to write "I").
+    // Gboard and iOS start fresh wherever the cursor lands, and so
+    // does PressPop now. A change within a moment of this
+    // keyboard's own key, swipe or suggestion is this keyboard's
+    // own edit, not a move, so it is left alone.
+    private var lastKeyboardEditAt = 0L
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int,
+        newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(
+            oldSelStart, oldSelEnd, newSelStart, newSelEnd,
+            candidatesStart, candidatesEnd
+        )
+        if (!::keyboardView.isInitialized || gifMode) return
+        if (oldSelStart == newSelStart && oldSelEnd == newSelEnd) return
+        if (SystemClock.uptimeMillis() - lastKeyboardEditAt < 300L) return
+        pendingCorrection = null
+        lastCorrected = null
+        lastSwipeAlternative = null
+        lastSpaceTap = 0L
+        if (keyboardView.typedWord.isNotEmpty()) keyboardView.setTypedWord("")
+        refreshSuggestions("")
+        // Shift follows where the cursor landed: on at a sentence
+        // start, off elsewhere. Caps lock is the user's choice and
+        // stays as it is.
+        if (!keyboardView.shiftLock && newSelStart == newSelEnd) {
+            val before = try {
+                currentInputConnection?.getTextBeforeCursor(64, 0)
+            } catch (e: Exception) {
+                null
+            }
+            if (before != null) {
+                keyboardView.shiftOn = autoCapitalize && isCapitalizeStart(before)
+            }
+        }
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
         // Write any learned words / pairs still waiting in
@@ -2664,6 +2776,10 @@ class PressPopIME : InputMethodService() {
         autoCapitalize = fieldClass == InputType.TYPE_CLASS_TEXT &&
             variation != InputType.TYPE_TEXT_VARIATION_PASSWORD &&
             variation != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD &&
+            // Dec 14, 2026: web password fields (Chrome / WebView
+            // logins) were missing here, so Shift came on by itself
+            // and the first letter of a password came out capital.
+            variation != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD &&
             variation != InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS &&
             variation != InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS &&
             variation != InputType.TYPE_TEXT_VARIATION_URI &&

@@ -64,10 +64,11 @@ class TypingQualityTest {
     )
 
     // Raise this as autocorrect improves. Measured 89% on the real word
-    // list (Nov 14, 2026, code 47); the floor sits one point below it so
+    // list (Nov 14, 2026, code 47) and 95% once a missed doubled letter
+    // got cheaper (Dec 14, 2026); the floor sits one point below it so
     // a later change that makes autocorrect worse fails the build instead
     // of going unnoticed, without failing on float/order drift.
-    private val FLOOR_PERCENT = 88
+    private val FLOOR_PERCENT = 94
 
     @Test
     fun typoCorrectionAccuracy() {
@@ -151,5 +152,35 @@ class TypingQualityTest {
     @Test
     fun commonTypoTgeBecomesThe() {
         assertEquals("the", Dictionary.bestCorrection("tge"))
+    }
+
+    @Test
+    fun doubledLetterSlipsFindTheRightWord() {
+        assertEquals("hello", Dictionary.bestCorrection("helo"))
+        assertEquals("really", Dictionary.bestCorrection("realy"))
+        assertEquals("sorry", Dictionary.bestCorrection("sory"))
+        assertEquals("finally", Dictionary.bestCorrection("finaly"))
+        assertEquals("until", Dictionary.bestCorrection("untill"))
+    }
+
+    @Test
+    fun spaceOnlyAppliesConfidentFixes() {
+        // Clear one-slip typos are fixed by Space.
+        for ((typo, want) in listOf(
+            "teh" to "the", "adn" to "and", "jsut" to "just", "realy" to "really",
+            "occured" to "occurred", "becuase" to "because", "recieve" to "receive",
+            "somthing" to "something", "agian" to "again"
+        )) assertEquals(typo, want, Dictionary.confidentCorrection(typo))
+        // Two likely words (what / want, who / how): only a suggestion.
+        assertNull(Dictionary.confidentCorrection("waht"))
+        assertNull(Dictionary.confidentCorrection("hwo"))
+        // Real words the list lacks are never replaced.
+        for (w in listOf("texting", "googled", "emailing", "zoomed", "vibes", "lol", "wifi", "whoa", "thx")) {
+            assertNull(w, Dictionary.confidentCorrection(w))
+        }
+        // Real words, short words and personal words are left alone.
+        assertNull(Dictionary.confidentCorrection("the"))
+        assertNull(Dictionary.confidentCorrection("fo"))
+        assertNull(Dictionary.confidentCorrection("guinard", listOf("Guinard")))
     }
 }
