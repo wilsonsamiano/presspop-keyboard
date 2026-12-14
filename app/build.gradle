@@ -152,8 +152,10 @@ android {
         // color themes (14 to pick from, Classic follows
         // Light / Dark / System), every one contrast-
         // checked so keys stand out from the background.
-        versionCode = 51
-        versionName = "0.2.17"
+        // Code 52, Dec 13, 2026 (Wilson): the second letter of a
+        // sentence no longer comes out capitalized ("CHecking").
+        versionCode = 52
+        versionName = "0.2.18"
     }
 
     signingConfigs {
