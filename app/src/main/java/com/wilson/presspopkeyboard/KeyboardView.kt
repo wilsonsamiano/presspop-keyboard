@@ -96,19 +96,6 @@ class KeyboardView @JvmOverloads constructor(
     // email / URL fields. See keyForTap.
     var predictiveTouch: Boolean = false
     private var downResolvedByPrior = false
-    // Code 48: candidate key-center paths, cached per layout.
-    // The old matcher rebuilt and resampled every candidate's
-    // path on every swipe; the keys only move when the layout
-    // changes, so the paths are built once and reused.
-    private class SwipeTemplate(
-        val path: List<PointF>,
-        val length: Float,
-        val last: PointF
-    ) {
-        var ordered: List<PointF>? = null
-    }
-    private val templateCache = HashMap<String, SwipeTemplate?>()
-    private var templateCacheLayout: Any? = null
     private var downAction: KeyAction? = null
     private var downTimeMs: Long = 0L
     // Code 39 (Wilson, Nov 3, 2026): two-thumb ghost swipe.
@@ -945,467 +932,66 @@ class KeyboardView @JvmOverloads constructor(
         return total
     }
 
-    // Whole-path shape matching, Oct 29, 2026 (Wilson: letter-by-
-    // letter fixing would take years). The old matcher turned the
-    // finger path into a letter sequence and then looked that
-    // sequence up — so any key the finger crossed became a letter,
-    // and any intended key it missed broke the word. That is why
-    // "that" became "they" (the trace ended on y), "hello" became
-    // "hgfdghjklo" (e was never recorded), and "trying" became
-    // "trtyujnbhg" (i was never recorded). A working swipe keyboard
-    // does not do that: it compares the SHAPE of the whole path to
-    // the shape of each candidate word's key-center path. So this
-    // resamples both the actual path and each candidate's key-center
-    // path to 32 points and scores by mean distance between
-    // corresponding points. A wandering finger, a crossed key, or a
-    // missed key raises the distance a little, but does not destroy
-    // the match the way a wrong letter sequence does. Threshold
-    // 45dp: about two-thirds of a key width on this tablet.
-    private fun resamplePath(points: List<PointF>, n: Int): List<PointF> {
-        if (points.isEmpty()) return emptyList()
-        if (points.size == 1) return List(n) { points[0] }
-        var total = 0f
-        for (i in 1 until points.size) {
-            total += hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
-        }
-        if (total == 0f) return List(n) { points[0] }
-        val step = total / (n - 1)
-        val out = mutableListOf<PointF>()
-        out.add(points[0])
-        var dist = 0f
-        var idx = 1
-        while (out.size < n - 1 && idx < points.size) {
-            val seg = hypot(points[idx].x - points[idx - 1].x, points[idx].y - points[idx - 1].y)
-            if (dist + seg >= step * out.size) {
-                val need = step * out.size - dist
-                val ratio = if (seg == 0f) 0f else need / seg
-                out.add(PointF(
-                    points[idx - 1].x + (points[idx].x - points[idx - 1].x) * ratio,
-                    points[idx - 1].y + (points[idx].y - points[idx - 1].y) * ratio
-                ))
-            } else {
-                dist += seg
-                idx++
-            }
-        }
-        while (out.size < n) out.add(points.last())
-        return out
-    }
-
-    // Point-to-segment distance, for Chamfer shape scoring.
-    private fun pointToSegmentDistance(
-        px: Float, py: Float,
-        ax: Float, ay: Float, bx: Float, by: Float
-    ): Float {
-        val dx = bx - ax
-        val dy = by - ay
-        val lenSq = dx * dx + dy * dy
-        val t = if (lenSq == 0f) 0f else {
-            ((px - ax) * dx + (py - ay) * dy) / lenSq
-        }.coerceIn(0f, 1f)
-        val cx = ax + t * dx
-        val cy = ay + t * dy
-        return hypot(px - cx, py - cy)
-    }
-
-    // Symmetric Chamfer distance between a swipe path and a
-    // candidate word's key-center path: mean distance from each
-    // actual point to the nearest candidate segment, averaged
-    // with mean distance from each candidate center to the
-    // nearest actual segment. Unlike point-by-point scoring,
-    // a wandering loop or an extra curve does not shift every
-    // later point out of alignment — it only adds distance
-    // where the loop actually goes. That is what makes a fast,
-    // sloppy swipe still land, instead of requiring a slow,
-    // precise trace (Wilson, Oct 29, 2026: slow swiping
-    // defeats the purpose of swipe).
-    private fun chamferScore(
-        actual: List<PointF>, candPath: List<PointF>
-    ): Float {
-        if (actual.isEmpty() || candPath.isEmpty()) return Float.MAX_VALUE
-        var sumActual = 0f
-        for (pt in actual) {
-            var best = Float.MAX_VALUE
-            for (i in 1 until candPath.size) {
-                val d = pointToSegmentDistance(
-                    pt.x, pt.y,
-                    candPath[i - 1].x, candPath[i - 1].y,
-                    candPath[i].x, candPath[i].y
-                )
-                if (d < best) best = d
-            }
-            if (candPath.size == 1) best = hypot(pt.x - candPath[0].x, pt.y - candPath[0].y)
-            sumActual += best
-        }
-        var sumCand = 0f
-        for (pt in candPath) {
-            var best = Float.MAX_VALUE
-            for (i in 1 until actual.size) {
-                val d = pointToSegmentDistance(
-                    pt.x, pt.y,
-                    actual[i - 1].x, actual[i - 1].y,
-                    actual[i].x, actual[i].y
-                )
-                if (d < best) best = d
-            }
-            sumCand += best
-        }
-        return (sumActual / actual.size + sumCand / candPath.size) / 2f
-    }
-
-    // Code 36, swipe research (Wilson, Oct 30, 2026:
-    // "implement all these findings"):
-    // SHARK2 pipeline, in general terms, built on
-    // the existing Chamfer + ordered scorer, not
-    // a new model and no proprietary code:
-    // - Key-width units, not dp: thresholds scale
-    //   with the actual key size on this device,
-    //   so the same swipe works on a tablet and
-    //   on a small phone. Key width is the median
-    //   CHAR key width from the live layout, so
-    //   the scorer is layout-agnostic (FUTO's
-    //   general idea, without any neural model).
-    // - Path-length gate: a candidate whose ideal
-    //   path is far longer or far shorter than
-    //   the actual path is pruned before scoring.
-    //   This stops long rare words beating short
-    //   common ones on shape alone.
-    // - Speed weighting (SHARK2 dynamic weighting):
-    //   a fast stroke is spatially sloppy, so the
-    //   ordered/location term is down-weighted
-    //   when the swipe is fast, and shape (Chamfer)
-    //   carries more weight.
-    // - N-best rescoring: the top 8 geometry
-    //   candidates are rescored with frequency,
-    //   personal-word, bigram, and double-letter
-    //   boosts, instead of a single 10dp frequency
-    //   tie-break. Geometry still gates: a word
-    //   with bad geometry cannot win on boosts.
-    // - Double-letter dwell: a pause of 180ms or
-    //   more on a middle key (not the first or
-    //   last key, where a pause is just starting
-    //   or lifting) is weak evidence that key is
-    //   doubled, and candidates with that double
-    //   get a boost. This is SwiftKey's dwell
-    //   idea in general terms; no loop gesture
-    //   is required, and the dictionary layer
-    //   (collapsed doubles in the template) still
-    //   works without a dwell.
-    // - Soft key proximity is already the Chamfer
-    //   term: distance to the nearest segment, not
-    //   a hard key sequence, so a missed or crossed
-    //   key only adds distance, it does not break
-    //   the word.
-    // NOT in this build, deliberately, per the
-    // research's own ranking: a neural decoder
-    // (needs data and a trained model first) and
-    // true space-through multi-word swiping
-    // (needs trace segmentation, only SwiftKey
-    // documents a shipped version, no public
-    // algorithm found). Auto-space on lift is
-    // already in PressPopIME, and is the v1
-    // behaviour for multi-word input.
+    // Swipe decoding, Dec 2026 rewrite (Wilson: "most words I swipe
+    // are wrong versus iOS and Android"). The matcher that lived here
+    // scored an order-blind shape distance, only kept the 12 best
+    // shapes before word frequency counted at all, and dropped anything
+    // past a fixed threshold, so a slightly sloppy swipe of a common
+    // word lost to a rare one or typed nothing. It is replaced by
+    // SwipeDecoder (plain Kotlin, unit-tested and benchmarked in
+    // SwipeAccuracyTest): letters aligned in order, coverage of the
+    // whole path, path length, precise ends, and log word frequency
+    // plus sentence context. This function only gathers the inputs from
+    // the live layout. It returns the best word and keeps the next two
+    // in lastSwipeAlternatives for the strip, as before.
     private fun shapeMatch(): String? {
-        if (swipePoints.size < 2) return null
-        val centers = mutableMapOf<String, PointF>()
-        for ((key, rect) in keyRects) {
-            if (key.action == KeyAction.CHAR && key.output.length == 1) {
-                centers.putIfAbsent(key.output.lowercase(), PointF(rect.centerX(), rect.centerY()))
-            }
-        }
-        if (centers.isEmpty()) return null
-        // Key width: median CHAR key width, px.
-        // keyRects is a List<KeyRect>, not a Map: no .entries,
-        // and a KeyRect's rect is .rect, not .value.
-        val keyWidths = keyRects
-            .filter { it.key.action == KeyAction.CHAR && it.key.output.length == 1 }
-            .map { it.rect.width().toFloat() }.sorted()
-        val keyW = if (keyWidths.isNotEmpty()) keyWidths[keyWidths.size / 2] else dp(60f)
-        if (keyW <= 0f) return null
-        val first = swipePoints[0]
-        var startLetter: String? = null
-        var startDist = Float.MAX_VALUE
-        for ((letter, center) in centers) {
-            val d = hypot(first.x - center.x, first.y - center.y)
-            if (d < startDist) { startDist = d; startLetter = letter }
-        }
-        if (startDist > keyW * 0.9f) startLetter = null
-        // Code 48: a swipe that starts between two keys used to be
-        // locked to the single nearest key, so "that" started on the
-        // t/r border could only ever match r-words until the whole
-        // first pass failed. Every key within 0.75 key widths of the
-        // touch-down point is now a possible first letter, and the
-        // farther ones pay a small start penalty in the rescore.
-        val startLetters: Set<String>? = if (startLetter == null) null else {
-            val near = centers.entries
-                .filter { hypot(it.value.x - first.x, it.value.y - first.y) <= keyW * 0.75f }
-                .map { it.key }.toMutableSet()
-            near.add(startLetter!!)
-            near
-        }
-        val lift = swipePoints.last()
-        var liftLetter: String? = null
-        var liftDist = Float.MAX_VALUE
-        for ((letter, center) in centers) {
-            val d = hypot(lift.x - center.x, lift.y - center.y)
-            if (d < liftDist) { liftDist = d; liftLetter = letter }
-        }
-        if (liftDist > keyW * 0.9f) liftLetter = null
-        fun smoothOnce(pts: List<PointF>): List<PointF> {
-            if (pts.size < 3) return pts
-            val out = mutableListOf<PointF>()
-            out.add(pts[0])
-            for (i in 1 until pts.size - 1) {
-                out.add(PointF(
-                    (pts[i - 1].x + pts[i].x * 2f + pts[i + 1].x) / 4f,
-                    (pts[i - 1].y + pts[i].y * 2f + pts[i + 1].y) / 4f
-                ))
-            }
-            out.add(pts.last())
-            return out
-        }
-        val smoothed = smoothOnce(smoothOnce(swipePoints))
-        val actual = resamplePath(smoothed, 32)
-        var actualLen = 0f
-        for (i in 1 until smoothed.size) {
-            actualLen += hypot(smoothed[i].x - smoothed[i - 1].x, smoothed[i].y - smoothed[i - 1].y)
-        }
-        if (actualLen <= 0f) return null
-        // Speed: path length in dp over duration in ms.
-        val durationMs = if (swipeTimes.size >= 2) {
-            (swipeTimes.last() - swipeTimes.first()).coerceAtLeast(1L)
-        } else 0L
-        val speedDpPerMs = if (durationMs > 0L) {
-            (actualLen / resources.displayMetrics.density) / durationMs.toFloat()
-        } else 0f
-        val fast = speedDpPerMs > 1.2f
-        val orderedWeight = if (fast) 0.15f else 0.30f
-        val chamferWeight = 1f - orderedWeight
-        // Double-letter dwell: consecutive points near
-        // the same middle key, spanning 180ms or more.
-        val dwelled = mutableSetOf<String>()
-        if (swipeTimes.size == swipePoints.size && swipeTimes.size >= 3) {
-            var runLetter: String? = null
-            var runStart = 0L
-            var runLast = 0L
-            fun flushRun() {
-                if (runLetter != null && runLast - runStart >= 180L) {
-                    dwelled.add(runLetter!!)
-                }
-            }
-            for (i in swipePoints.indices) {
-                var near: String? = null
-                var nearDist = Float.MAX_VALUE
-                for ((letter, center) in centers) {
-                    val d = hypot(swipePoints[i].x - center.x, swipePoints[i].y - center.y)
-                    if (d < nearDist) { nearDist = d; near = letter }
-                }
-                if (nearDist > keyW * 0.5f) near = null
-                // First and last points are start/lift
-                // pauses, not doubles: ignore runs that
-                // touch either end of the stroke.
-                if (i == 0 || i == swipePoints.size - 1) near = null
-                if (near == runLetter) {
-                    runLast = swipeTimes[i]
-                } else {
-                    flushRun()
-                    runLetter = near
-                    runStart = swipeTimes[i]
-                    runLast = swipeTimes[i]
-                }
-            }
-            flushRun()
-        }
-        // Frequency ranks and lowercase candidates come from
-        // Dictionary's per-language index, built once, not
-        // rebuilt on every swipe.
-        val (dictWords, dictLower) = Dictionary.swipeCandidates()
-        // Code 37: personal words keep their casing
-        // ("Angel"), so compare lowercased here;
-        // the scored word itself keeps its form.
-        val personalSet = personalWords.map { it.lowercase() }.toSet()
-        val personalList = personalWords.distinctBy { it.lowercase() }
-        val personalLowerList = personalList.map { it.lowercase() }
-        val prev = previousWord.lowercase()
-        val bigramNext = if (prev.isNotEmpty()) Dictionary.BIGRAMS[prev] ?: emptyList() else emptyList()
-        val contextRank = HashMap<String, Int>()
-        for ((ci, cw) in contextWords.withIndex()) contextRank.putIfAbsent(cw.lowercase(), ci)
-        data class Scored(val word: String, val geometry: Float, val rescore: Float)
-        if (templateCacheLayout !== keyRects) {
-            templateCache.clear()
-            templateCacheLayout = keyRects
-        }
-        fun templateFor(lower: String): SwipeTemplate? {
-            if (templateCache.containsKey(lower)) return templateCache[lower]
-            val path = mutableListOf<PointF>()
-            var ok = true
-            // Code 37: apostrophes have no key on
-            // the letters layout, so a candidate
-            // like "we'll" must not fail here.
-            // Skip non-letters in the template:
-            // "we'll" then templates as w-e-l-l,
-            // exactly the trace a user swipes,
-            // and can compete with "well" on
-            // geometry, frequency, and bigram.
-            for (c in lower) {
-                if (!c.isLetter()) continue
-                val center = centers[c.toString()]
-                if (center == null) { ok = false; break }
-                if (path.isEmpty() || hypot(center.x - path.last().x, center.y - path.last().y) > 1f) {
-                    path.add(center)
-                }
-            }
-            val t = if (!ok || path.size < 2) null else {
-                var len = 0f
-                for (i in 1 until path.size) {
-                    len += hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y)
-                }
-                SwipeTemplate(path, len, path.last())
-            }
-            templateCache[lower] = t
-            return t
-        }
-        var lastPassing: List<Scored> = emptyList()
-        fun scoreCandidates(allowedStarts: Set<String>?): List<Scored> {
-            val out = mutableListOf<Scored>()
-            // Personal first, deduped by lowercase, so
-            // "Angel" wins over a duplicate "angel".
-            // Personal words first (stored casing), then the
-            // dictionary words that are not personal. No per-swipe
-            // lowercasing of the whole word list.
-            val nPersonal = personalList.size
-            for (idx in 0 until nPersonal + dictWords.size) {
-                val cand: String
-                val lower: String
-                if (idx < nPersonal) {
-                    cand = personalList[idx]
-                    lower = personalLowerList[idx]
-                } else {
-                    val k = idx - nPersonal
-                    lower = dictLower[k]
-                    if (lower in personalSet) continue
-                    cand = dictWords[k]
-                }
-                if (allowedStarts != null &&
-                    (lower.isEmpty() || lower[0].toString() !in allowedStarts)
-                ) continue
-                if (cand.length < 2) continue
-                val tmpl = templateFor(lower) ?: continue
-                val path = tmpl.path
-                val candLen = tmpl.length
-                // Path-length gate, loose on the long
-                // side (a wandering finger lengthens
-                // the actual path) and tighter on the
-                // short side (a short actual path
-                // cannot be a long word).
-                if (candLen > actualLen * 1.6f || candLen < actualLen * 0.25f) continue
-                // Code 48, lift gate: a word whose last key is
-                // nearly two keys away from where the finger
-                // lifted cannot be the word. Cheap, and it
-                // skips the costly shape scoring for most of
-                // the dictionary.
-                if (hypot(tmpl.last.x - lift.x, tmpl.last.y - lift.y) > keyW * 1.8f) continue
-                val orderedPath = tmpl.ordered ?: resamplePath(path, 32).also { tmpl.ordered = it }
-                var orderedSum = 0f
-                for (i in actual.indices) {
-                    orderedSum += hypot(actual[i].x - orderedPath[i].x, actual[i].y - orderedPath[i].y)
-                }
-                val orderedScore = orderedSum / actual.size
-                val geometry = chamferScore(actual, path) * chamferWeight + orderedScore * orderedWeight
-                var rescore = geometry
-                // Code 48: start penalty for a first letter that is
-                // not the key nearest the touch-down point.
-                val startGap = hypot(path[0].x - first.x, path[0].y - first.y) - startDist
-                if (startGap > 0f) rescore += startGap * 0.5f
-                if (lower in personalSet) rescore -= keyW * 0.30f
-                val rank = Dictionary.rankOf(lower)
-                if (rank != null && rank < 500) rescore -= keyW * 0.25f
-                else if (rank != null && rank < 4000) rescore -= keyW * 0.12f
-                val ctxRank = contextRank[lower]
-                if (ctxRank != null) {
-                    // Predicted by the sentence so far: the top
-                    // few predictions get a slightly bigger nudge.
-                    rescore -= keyW * (if (ctxRank < 3) 0.40f else 0.30f)
-                } else if (lower in bigramNext) {
-                    rescore -= keyW * 0.30f
-                }
-                for (dl in dwelled) {
-                    if (lower.contains(dl + dl)) { rescore -= keyW * 0.25f; break }
-                }
-                out.add(Scored(cand, geometry, rescore))
-            }
-            // Code 48: rescore the top 12 shapes, not 8, so a common
-            // word just behind on geometry can still win on context.
-            return out.sortedBy { it.geometry }.take(12)
-        }
-        fun pickFrom(scored: List<Scored>): Scored? {
-            if (scored.isEmpty()) return null
-            val thresholdNormal = keyW * 0.90f
-            val thresholdLift = keyW * 1.05f
-            // Geometry gates first: boosts never rescue
-            // a word whose shape is too far off.
-            val passing = scored.filter { it.geometry <= thresholdLift }
-            lastPassing = passing
-            if (passing.isEmpty()) return null
-            var best = passing.minByOrNull { it.rescore } ?: return null
-            if (best.geometry > thresholdNormal) {
-                // Only a lift-letter word may use the
-                // looser lift threshold.
-                if (liftLetter == null || !best.word.endsWith(liftLetter!!)) return null
-            }
-            // Lift preference, graded: a lift-letter
-            // candidate within 0.45 key widths of the
-            // best rescore wins, as before, but now
-            // on the rescored list, not geometry alone.
-            if (liftLetter != null) {
-                val liftCand = passing.filter { it.word.endsWith(liftLetter!!) }
-                    .minByOrNull { it.rescore }
-                if (liftCand != null && liftCand != best &&
-                    liftCand.rescore <= best.rescore + keyW * 0.45f &&
-                    liftCand.geometry <= thresholdLift
-                ) {
-                    best = liftCand
-                }
-            }
-            return best
-        }
         lastSwipeAlternatives = emptyList()
-        val firstStarts = startLetters
-        var picked = pickFrom(scoreCandidates(firstStarts))
-        if (picked == null && startLetter != null) {
-            val neighbors = centers.entries
-                .filter { hypot(it.value.x - first.x, it.value.y - first.y) <= keyW * 1.2f }
-                .sortedBy { hypot(it.value.x - first.x, it.value.y - first.y) }
-                .map { it.key }.filter { it != startLetter }.take(3).toSet()
-            if (neighbors.isNotEmpty()) {
-                val picked2 = pickFrom(scoreCandidates(neighbors))
-                // We are inside `picked == null`, so picked2
-                // always wins here; no rescore comparison
-                // against a null picked is needed.
-                if (picked2 != null) {
-                    picked = picked2
+        lastShapeScoreDp = null
+        if (swipePoints.size < 2) return null
+        val centers = HashMap<Char, SwipeDecoder.Pt>()
+        val widths = ArrayList<Float>()
+        val rowCenters = sortedSetOf<Float>()
+        for (kr in keyRects) {
+            val k = kr.key
+            if (k.action == KeyAction.CHAR && k.output.length == 1 && k.output[0].isLetter()) {
+                val c = k.output[0].lowercaseChar()
+                if (!centers.containsKey(c)) {
+                    centers[c] = SwipeDecoder.Pt(kr.rect.centerX(), kr.rect.centerY())
+                    widths.add(kr.rect.width())
+                    rowCenters.add(kr.rect.centerY())
                 }
             }
         }
-        lastShapeScoreDp = if (picked != null) {
-            (picked.geometry / resources.displayMetrics.density).roundToInt()
-        } else null
-        if (picked == null) return null
-        val thresholdNormal = keyW * 0.90f
-        val thresholdLift = keyW * 1.05f
-        val okThreshold = picked.geometry <= thresholdNormal ||
-            (liftLetter != null && picked.word.endsWith(liftLetter!!) && picked.geometry <= thresholdLift)
-        if (!okThreshold) return null
-        // Code 48: keep the next-best words that also passed the
-        // geometry gate, best rescore first, for the strip.
-        val pickedLower = picked.word.lowercase()
-        lastSwipeAlternatives = lastPassing
-            .filter { it.word.lowercase() != pickedLower }
-            .sortedBy { it.rescore }
-            .map { it.word }
+        if (centers.size < 2) return null
+        widths.sort()
+        // Key pitch, not bare key size: one key across includes the gap.
+        val keyW = widths[widths.size / 2] + gap
+        val rows = rowCenters.toList()
+        val keyH = if (rows.size >= 2) (rows.last() - rows.first()) / (rows.size - 1) else rowHeight + gap
+        if (keyW <= 0f || keyH <= 0f) return null
+        val (dictWords, dictLower) = Dictionary.swipeCandidates()
+        // Sentence context: the IME's ordered predictions first, then
+        // the generic bigram table for the previous word.
+        val context = HashMap<String, Int>()
+        for ((ci, cw) in contextWords.withIndex()) context.putIfAbsent(cw.lowercase(), ci)
+        val prev = previousWord.lowercase()
+        if (prev.isNotEmpty()) {
+            for (w in Dictionary.BIGRAMS[prev] ?: emptyList()) context.putIfAbsent(w.lowercase(), 5)
+        }
+        val results = SwipeDecoder.decode(
+            swipePoints.map { SwipeDecoder.Pt(it.x, it.y) },
+            centers, keyW, keyH, dictWords, dictLower,
+            personal = personalWords, context = context,
+            ranks = Dictionary.swipeRanks()
+        )
+        val best = results.firstOrNull() ?: return null
+        lastShapeScoreDp = (best.letterError * keyW / resources.displayMetrics.density).roundToInt()
+        val bestLower = best.word.lowercase()
+        lastSwipeAlternatives = results.drop(1).map { it.word }
+            .filter { it.lowercase() != bestLower }
             .distinctBy { it.lowercase() }
             .take(2)
-        return picked.word
+        return best.word
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

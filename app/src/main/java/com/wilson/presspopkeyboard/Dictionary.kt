@@ -637,6 +637,7 @@ object Dictionary {
     private var sortedWords: List<String> = emptyList()    // lowercase, alphabetical
     private var wordsOrig: List<String> = emptyList()       // swipe candidates, original casing
     private var wordsLower: List<String> = emptyList()      // same order, lowercase
+    private var swipeRankArr: IntArray = IntArray(0)         // same order, rank for swipe scoring
 
     @Synchronized
     private fun ensureIndex() {
@@ -660,7 +661,36 @@ object Dictionary {
         sortedWords = set.sorted()
         wordsOrig = orig
         wordsLower = lower
+        swipeRankArr = swipeRanksFor(lower)
         indexedFor = list
+    }
+
+    // Dec 2026 (Wilson swiped "swipe" and got "store"): the English list
+    // is the 20k web-frequency list followed by hand-added everyday words
+    // (android, can't, don't, i'm, swipe, they're, ...) and military
+    // ranks. The hand-added words sit at ranks 17,000+ only because they
+    // were appended, so swipe scoring treated "swipe" and "don't" as
+    // rarer than almost anything. For swipe they count as ordinary
+    // mid-frequency words instead; rank abbreviations keep their tail
+    // rank so "ssg" or "maj" never steal a swipe.
+    private const val HAND_ADDED_RANK = 1500
+    private fun swipeRanksFor(lower: List<String>): IntArray {
+        val ranks = IntArray(lower.size) { it }
+        var from = -1
+        for (i in 1 until lower.size) {
+            if (lower[i] == "android" && lower[i - 1] == "amaze") { from = i; break }
+        }
+        if (from < 0) return ranks
+        for (i in from until lower.size) {
+            if (lower[i] !in RANK_CASING && lower[i] !in BRAND_CASING) ranks[i] = minOf(ranks[i], HAND_ADDED_RANK)
+        }
+        return ranks
+    }
+
+    /** Ranks for swipe scoring, same order as [swipeCandidates]. */
+    fun swipeRanks(): IntArray {
+        ensureIndex()
+        return swipeRankArr
     }
 
     /** Frequency rank of a LOWERCASE word (0 = most common), or null. */
