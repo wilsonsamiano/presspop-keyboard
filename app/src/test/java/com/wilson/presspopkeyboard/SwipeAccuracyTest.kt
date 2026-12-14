@@ -115,7 +115,7 @@ class SwipeAccuracyTest {
 
     private fun decode(points: List<Pt>, context: Map<String, Int> = emptyMap()): List<String> {
         val (words, lower) = Dictionary.swipeCandidates()
-        return SwipeDecoder.decode(points, CENTERS, W, H, words, lower, context = context).map { it.word }
+        return SwipeDecoder.decode(points, CENTERS, W, H, words, lower, context = context, ranks = Dictionary.swipeRanks()).map { it.word }
     }
 
     /** A swipe straight through the key centers must give that word. */
@@ -125,7 +125,8 @@ class SwipeAccuracyTest {
             "the", "and", "you", "that", "what", "there", "their", "they", "hello",
             "this", "have", "with", "your", "about", "would", "people", "because",
             "going", "really", "think", "know", "thanks", "tomorrow", "trying", "better",
-            "works" // Wilson, Dec 14, 2026: a "works" swipe came out "wishes"
+            // Wilson, Dec 14, 2026: "works" came out "wishes", "swipe" came out "store"
+            "works", "swipe", "don't", "i'm"
         )
         val misses = words.filter { w ->
             decode(collapse(w).map { CENTERS.getValue(it) }).firstOrNull() != w

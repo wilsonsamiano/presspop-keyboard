@@ -108,6 +108,8 @@ object SwipeDecoder {
      * @param personal user-learned words (any casing), scored as common.
      * @param context lowercase words the sentence predicts next -> their
      *        rank in that prediction (0 = best).
+     * @param ranks frequency rank per word (same order as [lower]);
+     *        null means the list position.
      */
     fun decode(
         points: List<Pt>,
@@ -118,7 +120,8 @@ object SwipeDecoder {
         lower: List<String>,
         personal: Collection<String> = emptyList(),
         context: Map<String, Int> = emptyMap(),
-        maxResults: Int = 5
+        maxResults: Int = 5,
+        ranks: IntArray? = null
     ): List<Result> {
         if (points.size < 2 || keys.size < 2 || keyW <= 0f || keyH <= 0f) return emptyList()
         // Key units: one key = 1 across, one row = 1 down.
@@ -177,17 +180,18 @@ object SwipeDecoder {
         // Personal words first so their stored casing wins; a learned
         // word that is also a common dictionary word keeps its rank.
         val idx = index(lower)
-        val ranks = rankOf
+        val positions = rankOf
+        fun rankAt(i: Int) = if (ranks != null && i < ranks.size) ranks[i] else i
         for (p in personal) {
             val low = p.lowercase()
             val letters = low.filter { it.isLetter() }
             if (letters.length < 2) continue
             if (letters.first() !in starts || letters.last() !in ends) continue
-            consider(p, low, min(PERSONAL_RANK, ranks[low] ?: PERSONAL_RANK))
+            consider(p, low, min(PERSONAL_RANK, positions[low]?.let { rankAt(it) } ?: PERSONAL_RANK))
         }
         for (s in starts) for (e in ends) {
             val list = idx[endsKey(s, e)] ?: continue
-            for (i in list) consider(words[i], lower[i], i)
+            for (i in list) consider(words[i], lower[i], rankAt(i))
         }
         return best
     }

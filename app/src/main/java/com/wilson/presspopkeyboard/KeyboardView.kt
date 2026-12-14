@@ -981,7 +981,8 @@ class KeyboardView @JvmOverloads constructor(
         val results = SwipeDecoder.decode(
             swipePoints.map { SwipeDecoder.Pt(it.x, it.y) },
             centers, keyW, keyH, dictWords, dictLower,
-            personal = personalWords, context = context
+            personal = personalWords, context = context,
+            ranks = Dictionary.swipeRanks()
         )
         val best = results.firstOrNull() ?: return null
         lastShapeScoreDp = (best.letterError * keyW / resources.displayMetrics.density).roundToInt()
