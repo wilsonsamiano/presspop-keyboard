@@ -2709,7 +2709,17 @@ class PressPopIME : InputMethodService() {
         )
         if (!::keyboardView.isInitialized || gifMode) return
         if (oldSelStart == newSelStart && oldSelEnd == newSelEnd) return
-        if (SystemClock.uptimeMillis() - lastKeyboardEditAt < 300L) return
+        // Half a second covers apps that report the field a beat late
+        // (the double-capital bug, PR 1): a late report must not end
+        // the word, or Shift comes back on for its second letter.
+        if (SystemClock.uptimeMillis() - lastKeyboardEditAt < 500L) return
+        // The word in progress is still right before the cursor: the
+        // app only moved its own bookkeeping, nothing to reset.
+        val typed = keyboardView.typedWord
+        if (typed.isNotEmpty() && newSelStart == newSelEnd) {
+            val field = fieldWordBeforeCursor()
+            if (field != null && field.lowercase().endsWith(typed)) return
+        }
         pendingCorrection = null
         lastCorrected = null
         lastSwipeAlternative = null
