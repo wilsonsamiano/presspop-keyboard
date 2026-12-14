@@ -124,7 +124,8 @@ class SwipeAccuracyTest {
         val words = listOf(
             "the", "and", "you", "that", "what", "there", "their", "they", "hello",
             "this", "have", "with", "your", "about", "would", "people", "because",
-            "going", "really", "think", "know", "thanks", "tomorrow", "trying", "better"
+            "going", "really", "think", "know", "thanks", "tomorrow", "trying", "better",
+            "works" // Wilson, Dec 14, 2026: a "works" swipe came out "wishes"
         )
         val misses = words.filter { w ->
             decode(collapse(w).map { CENTERS.getValue(it) }).firstOrNull() != w
