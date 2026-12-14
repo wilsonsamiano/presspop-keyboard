@@ -1578,6 +1578,9 @@ class PressPopIME : InputMethodService() {
         if (!autoCapitalize || !::keyboardView.isInitialized ||
             keyboardView.shiftLock
         ) return
+        // A word in progress is never a sentence start, whatever a
+        // late report of the field's text says.
+        if (keyboardView.typedWord.isNotEmpty()) return
         val ic = currentInputConnection ?: return
         val before = try {
             ic.getTextBeforeCursor(64, 0)
@@ -2908,6 +2911,14 @@ class PressPopIME : InputMethodService() {
             variation != InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS &&
             variation != InputType.TYPE_TEXT_VARIATION_URI &&
             variation != InputType.TYPE_TEXT_VARIATION_FILTER
+        // Double capital fix (Wilson, Dec 13, 2026): some apps restart
+        // input after every letter, and report the field's text from
+        // before that letter landed. That read as an empty field, so
+        // Shift came back on and sentences started "CHecking". A
+        // restart in the middle of a word keeps the keyboard as it is.
+        if (restarting && ::keyboardView.isInitialized &&
+            keyboardView.typedWord.isNotEmpty()
+        ) return
         if (::keyboardView.isInitialized) {
             clearAutofillRow()
             keyboardView.suppressDebug = isPasswordField()
