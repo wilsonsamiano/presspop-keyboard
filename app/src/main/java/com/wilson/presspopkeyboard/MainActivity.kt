@@ -434,7 +434,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Code 49 (Wilson, Nov 18, 2026): autocorrect mode.
-        // Off (default) = suggest only: the word stays as typed and
+        // Dec 14, 2026: On is the default, and On fixes only clear
+        // typos (PressPopIME.shouldAutoReplace).
+        // Off = suggest only: the word stays as typed and
         // the fix waits in the strip; tapping it applies it, and
         // the typed word stays one tap (or Backspace) away.
         // On = auto-replace on Space / Enter, with the typed word
@@ -443,22 +445,22 @@ class MainActivity : AppCompatActivity() {
         val autocorrectButton = findViewById<Button>(R.id.autocorrectButton)
         fun refreshAutocorrectLabel() {
             val on = getSharedPreferences("presspop_settings", MODE_PRIVATE)
-                .getBoolean("autocorrect_auto", false)
+                .getBoolean("autocorrect_auto", true)
             autocorrectButton.text = if (on) {
-                "Autocorrect: Auto-replace (tap for suggest only)"
+                "Autocorrect: Fix clear typos (tap for suggest only)"
             } else {
-                "Autocorrect: Suggest only (tap to auto-replace)"
+                "Autocorrect: Suggest only (tap to fix clear typos)"
             }
         }
         refreshAutocorrectLabel()
         autocorrectButton.setOnClickListener {
             val prefs = getSharedPreferences("presspop_settings", MODE_PRIVATE)
-            val on = !prefs.getBoolean("autocorrect_auto", false)
+            val on = !prefs.getBoolean("autocorrect_auto", true)
             prefs.edit().putBoolean("autocorrect_auto", on).apply()
             refreshAutocorrectLabel()
             Toast.makeText(
                 this,
-                if (on) "Autocorrect will replace typos. Tap the typed word or Backspace to undo."
+                if (on) "Space will fix clear typos. Tap the typed word or Backspace to undo."
                 else "Autocorrect will only suggest. Tap a suggestion to apply it.",
                 Toast.LENGTH_SHORT
             ).show()

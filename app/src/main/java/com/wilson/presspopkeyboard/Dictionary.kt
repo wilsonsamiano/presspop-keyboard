@@ -703,9 +703,35 @@ object Dictionary {
      * Three rolling rows (caller-provided scratch, each at least
      * b.length + 1 long) instead of a full table per candidate.
      */
+    // Correction tuning, measured on TypingQualityTest's typo list
+    // (Dec 14, 2026): a missed or extra doubled letter costs 0.4
+    // instead of 1, which took the list from 89% to 95%.
+    private const val DOUBLED_LETTER_COST = 0.4f
+    private const val FREQUENCY_WEIGHT = 0.5f
+    // Space applies a fix by itself only when it is at most one slip
+    // (or two neighbouring-key slips, "tgjs" -> "this") away, is a
+    // common word (top 6,000), and beats the next candidate by 0.2,
+    // or by 0.1 when that candidate is a far rarer word.
+    private const val CONFIDENT_MAX_DISTANCE = 1.2f
+    private const val CONFIDENT_MAX_RANK = 6000
+    private const val CONFIDENT_MARGIN = 0.2f
+    private const val CONFIDENT_RARE_MARGIN = 0.1f
+    // Everyday words the list lacks. They are never replaced, only
+    // ever offered a suggestion.
+    private val NEVER_AUTOCORRECT = setOf(
+        "wifi", "irl", "thx", "vlog", "pwned", "lol", "lmao", "omg", "btw", "idk",
+        "tbh", "imo", "imho", "fyi", "asap", "brb", "ttyl", "lmk", "nvm", "ikr",
+        "smh", "rn", "tmrw", "tmr", "bday", "convo", "hmm", "hmmm", "woah", "whoa", "async",
+        "npm", "plz", "pls", "gonna", "wanna", "gotta", "kinda", "sorta", "dunno",
+        "lemme", "gimme", "yall", "ya", "yep", "nope", "nah", "yay", "ugh", "uhh",
+        "haha", "hahaha", "lolol", "xd", "jk", "np", "ty", "tysm", "ok", "okk", "kk",
+        "wyd", "hbu", "wbu", "bff", "tmi", "ily", "ngl", "istg", "ofc", "obv", "afaik", "fwiw"
+    )
+
     private fun weightedDistance(
         a: String, b: String, limit: Float,
-        s0: FloatArray, s1: FloatArray, s2: FloatArray
+        s0: FloatArray, s1: FloatArray, s2: FloatArray,
+        doubledLetterCost: Float = 1f
     ): Float {
         val n = a.length
         val m = b.length
@@ -718,9 +744,15 @@ object Dictionary {
             cur[0] = i.toFloat()
             var rowMin = cur[0]
             for (j in 1..m) {
+                // A doubled letter typed once ("realy" for "really") or
+                // a single letter typed twice ("untill" for "until") is
+                // the most common slip there is, so it costs less than
+                // an ordinary missing or extra letter.
+                val extra = if (i > 1 && a[i - 1] == a[i - 2]) doubledLetterCost else 1f
+                val missing = if (j > 1 && b[j - 1] == b[j - 2]) doubledLetterCost else 1f
                 var v = minOf(
-                    prev[j] + 1f,
-                    cur[j - 1] + 1f,
+                    prev[j] + extra,
+                    cur[j - 1] + missing,
                     prev[j - 1] + subCost(a[i - 1], b[j - 1])
                 )
                 if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
@@ -911,7 +943,63 @@ object Dictionary {
         word: String,
         extra: Collection<String> = emptyList(),
         boost: Collection<String> = emptyList()
+    ): String? = rankCorrection(word, extra, boost)?.word
+
+    /**
+     * The correction Space may apply by itself (Wilson, Dec 14, 2026:
+     * "only confident fixes, one-tap undo"), or null when the keyboard
+     * should only suggest. Confident means: the typo is at most one
+     * slip away from the fix, and the fix clearly beats every other
+     * candidate, so "teh" becomes "the" but "fo" (of? for? do?) or a
+     * name the keyboard has not learned stays as typed.
+     */
+    fun confidentCorrection(
+        word: String,
+        extra: Collection<String> = emptyList(),
+        boost: Collection<String> = emptyList()
     ): String? {
+        if (word.lowercase() in NEVER_AUTOCORRECT) return null
+        val r = rankCorrection(word, extra, boost) ?: return null
+        if (looksLikeInflection(word.lowercase(), r.word.lowercase())) return null
+        if (r.rank > CONFIDENT_MAX_RANK) return null
+        if (r.distance > CONFIDENT_MAX_DISTANCE) return null
+        val margin = r.runnerUpScore - r.score
+        val rivalIsRare = r.runnerUpRank > 8 * r.rank + 5000
+        if (margin < CONFIDENT_MARGIN && !(rivalIsRare && margin >= CONFIDENT_RARE_MARGIN)) return null
+        return r.word
+    }
+
+    // A word the list lacks but that is a known word plus an ending
+    // ("texting", "googled", "apps", "vibes") is probably real, not a
+    // typo: suggest a fix for it, never apply one. A fix that keeps the
+    // same stem and ending is still a spelling fix of that form
+    // ("occured" -> "occurred", "realy" -> "really") and may apply.
+    private val ENDINGS = listOf("ing", "ed", "d", "es", "s", "er", "ers", "y", "ly", "ies", "ied")
+    private fun looksLikeInflection(w: String, fix: String): Boolean {
+        for (e in ENDINGS) {
+            if (w.length - e.length < 3 || !w.endsWith(e)) continue
+            val stem = w.dropLast(e.length)
+            val known = stem in wordSet ||
+                // "zoomed" -> "zoom", "googled" -> "google"
+                (e in setOf("ing", "ed", "er", "ers") && (stem + "e") in wordSet) ||
+                ((e == "ies" || e == "ied") && (stem + "y") in wordSet)
+            if (!known) continue
+            val sameForm = fix.startsWith(stem.take(stem.length - 1)) && fix.endsWith(e)
+            if (!sameForm) return true
+        }
+        return false
+    }
+
+    private class Ranked(
+        val word: String, val score: Float, val distance: Float, val rank: Int,
+        val runnerUpScore: Float, val runnerUpRank: Int
+    )
+
+    private fun rankCorrection(
+        word: String,
+        extra: Collection<String>,
+        boost: Collection<String>
+    ): Ranked? {
         val w = word.lowercase()
         if (w.length < 3) return null
         if (w.any { it.code > 127 }) return null // accented word: do not "correct" it away
@@ -919,7 +1007,9 @@ object Dictionary {
         if (w in wordSet) return null // already a real word: do not "correct" it
         if (extra.any { it.lowercase() == w }) return null // already a personal word
 
-        val limit = if (w.length <= 4) 1f else 2f
+        // 1.2 for short words: two neighbouring-key slips ("tgjs" for
+        // "this", Wilson, Dec 14, 2026) are still one word away.
+        val limit = if (w.length <= 4) 1.2f else 2f
         val maxLenGap = limit.toInt()
         val rankScale = ln(1f + wordSet.size)
         val boostLower = HashSet<String>()
@@ -931,17 +1021,34 @@ object Dictionary {
 
         var best: String? = null
         var bestScore = Float.MAX_VALUE
+        var bestDistance = Float.MAX_VALUE
+        var runnerUp = Float.MAX_VALUE
+        var bestRank = 0
+        var secondRank = Int.MAX_VALUE
         fun consider(cand: String, rank: Int?, isPersonal: Boolean) {
             val cl = cand.lowercase()
             if (abs(cl.length - w.length) > maxLenGap) return
-            val dist = weightedDistance(w, cl, limit, s0, s1, s2)
+            val dist = weightedDistance(w, cl, limit, s0, s1, s2, DOUBLED_LETTER_COST)
             if (dist > limit) return
-            val freqPenalty = if (rank == null) 0.5f else 0.5f * ln(1f + rank) / rankScale
+            val freqPenalty = if (rank == null) FREQUENCY_WEIGHT else FREQUENCY_WEIGHT * ln(1f + rank) / rankScale
             var score = dist + freqPenalty - (if (isPersonal) 0.2f else 0f)
             if (cl in boostLower) score -= 0.35f
+            if (best?.lowercase() == cl) {
+                // The same word twice (personal and dictionary): keep
+                // the better score, it is not a rival.
+                if (score < bestScore) { bestScore = score; bestDistance = dist; best = cand; bestRank = rank ?: 0 }
+                return
+            }
             if (score < bestScore) {
+                runnerUp = bestScore
+                secondRank = if (best == null) Int.MAX_VALUE else bestRank
                 bestScore = score
+                bestDistance = dist
                 best = cand
+                bestRank = rank ?: 0
+            } else if (score < runnerUp) {
+                runnerUp = score
+                secondRank = rank ?: 0
             }
         }
         for (e in extra) consider(e, null, true)
@@ -950,7 +1057,8 @@ object Dictionary {
             if (abs(lw.length - w.length) > maxLenGap) continue
             consider(wordsOrig[i], i, false)
         }
-        return best
+        val found = best ?: return null
+        return Ranked(found, bestScore, bestDistance, bestRank, runnerUp, secondRank)
     }
 
     // ---------- Predictive touch (code 50) ----------
