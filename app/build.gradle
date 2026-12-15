@@ -153,7 +153,8 @@ android {
         // Light / Dark / System), every one contrast-
         // checked so keys stand out from the background.
         // Code 53, Dec 15, 2026 (Wilson): touch-aware word check for
-        // tap typing, word-pair scoring for tap and swipe.
+        // tap typing, word-pair scoring for tap and swipe, and the
+        // Code 52 double-capital fix ("CHecking"), never released alone.
         versionCode = 53
         versionName = "0.2.19"
     }
