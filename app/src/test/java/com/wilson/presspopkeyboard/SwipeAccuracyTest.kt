@@ -113,9 +113,9 @@ class SwipeAccuracyTest {
         return out
     }
 
-    internal fun decode(points: List<Pt>, context: Map<String, Int> = emptyMap()): List<String> {
+    internal fun decode(points: List<Pt>, context: Map<String, Int> = emptyMap(), nextProb: Map<String, Float> = emptyMap()): List<String> {
         val (words, lower) = Dictionary.swipeCandidates()
-        return SwipeDecoder.decode(points, CENTERS, W, H, words, lower, context = context, ranks = Dictionary.swipeRanks()).map { it.word }
+        return SwipeDecoder.decode(points, CENTERS, W, H, words, lower, context = context, ranks = Dictionary.swipeRanks(), nextProb = nextProb).map { it.word }
     }
 
     /** A swipe straight through the key centers must give that word. */

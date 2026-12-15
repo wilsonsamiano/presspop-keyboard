@@ -60,6 +60,13 @@ object NgramModel {
     @Volatile
     private var loadingStarted = false
 
+    // Word-pair model (Dec 15, 2026): for each word, how often each
+    // next word follows it in the same data (its votes, normalized),
+    // so the tap and swipe checks can score how well a word fits
+    // after the word before it. Built from the same file at load.
+    @Volatile
+    private var pairs: Map<String, Map<String, Float>>? = null
+
     private const val BACKOFF_KEEP = 5
 
     fun ensureLoaded(context: Context) {
@@ -68,50 +75,69 @@ object NgramModel {
         val appContext = context.applicationContext ?: context
         Thread {
             try {
-                val loaded = HashMap<String, List<String>>(140_000)
-                val votes2 = HashMap<String, HashMap<String, Int>>(50_000)
-                val votes1 = HashMap<String, HashMap<String, Int>>(8_000)
                 appContext.assets.open("ngram_model.txt").use { stream ->
-                    BufferedReader(InputStreamReader(stream)).useLines { lines ->
-                        for (line in lines) {
-                            val bar = line.indexOf('|')
-                            if (bar <= 0) continue
-                            val key = line.substring(0, bar)
-                            val next = line.substring(bar + 1)
-                                .split(",")
-                                .filter { it.isNotEmpty() }
-                            if (next.isEmpty()) continue
-                            loaded[key] = next
-                            val words = key.split(' ')
-                            if (words.isEmpty()) continue
-                            val k1 = words.last()
-                            val k2 = if (words.size >= 2) {
-                                words[words.size - 2] + " " + k1
-                            } else null
-                            for ((i, n) in next.withIndex()) {
-                                val v = when (i) { 0 -> 3; 1 -> 2; else -> 1 }
-                                if (k2 != null) {
-                                    val m2 = votes2.getOrPut(k2) { HashMap(4) }
-                                    m2[n] = (m2[n] ?: 0) + v
-                                }
-                                val m1 = votes1.getOrPut(k1) { HashMap(8) }
-                                m1[n] = (m1[n] ?: 0) + v
-                            }
-                        }
-                    }
+                    BufferedReader(InputStreamReader(stream)).useLines { lines -> loadFrom(lines) }
                 }
-                back2 = topLists(votes2)
-                back1 = topLists(votes1)
-                map = loaded
             } catch (e: Exception) {
                 // Leave the maps null: callers fall back to trigram / bigram.
                 map = null
                 back2 = null
                 back1 = null
+                pairs = null
                 loadingStarted = false
             }
         }.start()
     }
+
+    /** Builds the tables from the model's lines. Split out of
+     * [ensureLoaded] so the JVM tests can load the same file. */
+    internal fun loadFrom(lines: Sequence<String>) {
+        val loaded = HashMap<String, List<String>>(140_000)
+        val votes2 = HashMap<String, HashMap<String, Int>>(50_000)
+        val votes1 = HashMap<String, HashMap<String, Int>>(8_000)
+        for (line in lines) {
+            val bar = line.indexOf('|')
+            if (bar <= 0) continue
+            val key = line.substring(0, bar)
+            val next = line.substring(bar + 1)
+                .split(",")
+                .filter { it.isNotEmpty() }
+            if (next.isEmpty()) continue
+            loaded[key] = next
+            val words = key.split(' ')
+            if (words.isEmpty()) continue
+            val k1 = words.last()
+            val k2 = if (words.size >= 2) {
+                words[words.size - 2] + " " + k1
+            } else null
+            for ((i, n) in next.withIndex()) {
+                val v = when (i) { 0 -> 3; 1 -> 2; else -> 1 }
+                if (k2 != null) {
+                    val m2 = votes2.getOrPut(k2) { HashMap(4) }
+                    m2[n] = (m2[n] ?: 0) + v
+                }
+                val m1 = votes1.getOrPut(k1) { HashMap(8) }
+                m1[n] = (m1[n] ?: 0) + v
+            }
+        }
+        back2 = topLists(votes2)
+        back1 = topLists(votes1)
+        val pairMap = HashMap<String, Map<String, Float>>(votes1.size * 2)
+        for ((prev, m) in votes1) {
+            val total = m.values.sum().toFloat()
+            if (total <= 0f) continue
+            val probs = HashMap<String, Float>(m.size * 2)
+            for ((w, v) in m) probs[w] = v / total
+            pairMap[prev] = probs
+        }
+        pairs = pairMap
+        map = loaded
+    }
+
+    /** How likely each next word is after [prev] (0..1, empty if
+     * unknown or not loaded). */
+    fun nextProb(prev: String): Map<String, Float> =
+        pairs?.get(prev.lowercase()) ?: emptyMap()
 
     private fun topLists(votes: HashMap<String, HashMap<String, Int>>): Map<String, List<String>> {
         val out = HashMap<String, List<String>>(votes.size * 2)

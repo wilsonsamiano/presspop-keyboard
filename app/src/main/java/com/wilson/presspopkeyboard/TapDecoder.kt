@@ -83,6 +83,11 @@ object TapDecoder {
     // ...and each letter past the third makes a made-up word less likely:
     // a 3-letter unknown ("wyd") is common, a 12-letter one is a typo.
     internal var UNKNOWN_PER_LETTER = 1.5f
+    // Word-pair model weight: lambda / (1 - lambda) of the mix, and
+    // the sum of 1/(rank + LM_OFFSET) over the word list, which turns
+    // a rank into a probability.
+    internal var PAIR_WEIGHT = 0.25f
+    internal var UNIGRAM_NORM = 7.4f
 
     private var indexedFor: List<String>? = null
     private var lettersOf: Array<String> = emptyArray()
@@ -128,7 +133,8 @@ object TapDecoder {
         ranks: IntArray? = null,
         personal: Collection<String> = emptyList(),
         context: Map<String, Int> = emptyMap(),
-        maxAlternatives: Int = 3
+        maxAlternatives: Int = 3,
+        nextProb: Map<String, Float> = emptyMap()
     ): Result? {
         val m = taps.size
         if (m == 0 || keyW <= 0f || keyH <= 0f) return null
@@ -171,6 +177,14 @@ object TapDecoder {
             var r = rank
             if (isPersonal) r = min(r, PERSONAL_RANK)
             var c = LM_WEIGHT * ln(r.toFloat() + LM_OFFSET)
+            // Word-pair model: P(word | previous word), mixed with the
+            // frequency-rank estimate of P(word). Written as a bonus on
+            // the rank cost so words the pair model has never seen keep
+            // exactly their old cost.
+            val pb = nextProb[low]
+            if (pb != null && pb > 0f) {
+                c -= LM_WEIGHT * ln(1f + PAIR_WEIGHT * pb * (r.toFloat() + LM_OFFSET) * UNIGRAM_NORM)
+            }
             val ctx = context[low]
             if (ctx != null) c -= if (ctx < 3) CONTEXT_TOP_BONUS else CONTEXT_BONUS
             return c

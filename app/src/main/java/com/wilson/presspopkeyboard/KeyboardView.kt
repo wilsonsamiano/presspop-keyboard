@@ -1058,7 +1058,9 @@ class KeyboardView @JvmOverloads constructor(
             swipePoints.map { SwipeDecoder.Pt(it.x, it.y) },
             centers, keyW, keyH, dictWords, dictLower,
             personal = personalWords, context = context,
-            ranks = Dictionary.swipeRanks()
+            ranks = Dictionary.swipeRanks(),
+            // Dec 15, 2026: how well each word follows the word before.
+            nextProb = if (prev.isNotEmpty() && Dictionary.languageCode == "en") NgramModel.nextProb(prev) else emptyMap()
         )
         val best = results.firstOrNull() ?: return null
         lastShapeScoreDp = (best.letterError * keyW / resources.displayMetrics.density).roundToInt()

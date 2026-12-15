@@ -87,7 +87,7 @@ class TapAccuracyTest {
     }
 
     /** Code 50's predictive touch (KeyboardView.keyForTap), letters only. */
-    private fun predictiveTouch(x: Float, y: Float, prefix: String): Char {
+    internal fun predictiveTouch(x: Float, y: Float, prefix: String): Char {
         val nearest = plainNearest(x, y)
         val p = CENTERS.getValue(nearest)
         val fx = abs(x - p.x) / ((W - GAP) / 2f)

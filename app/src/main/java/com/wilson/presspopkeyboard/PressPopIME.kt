@@ -1742,10 +1742,12 @@ class PressPopIME : InputMethodService() {
             for ((i, w) in predictedNext(contextWordsBeforeCurrent()).withIndex()) {
                 context.putIfAbsent(w.lowercase(), i)
             }
+            val prev = contextWordsBeforeCurrent().lastOrNull()
             val (words, lower) = Dictionary.swipeCandidates()
             TapDecoder.decode(
                 taps, adjusted, geo.keyW, geo.keyH, words, lower,
-                Dictionary.swipeRanks(), personal.allPersonalWords(), context
+                Dictionary.swipeRanks(), personal.allPersonalWords(), context,
+                nextProb = if (prev != null) NgramModel.nextProb(prev) else emptyMap()
             )
         } catch (e: Exception) {
             null

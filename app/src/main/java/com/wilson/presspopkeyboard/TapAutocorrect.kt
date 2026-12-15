@@ -7,14 +7,17 @@ package com.wilson.presspopkeyboard
  */
 object TapAutocorrect {
     // Typed letters are not a word: replace when the fix clearly beats
-    // both the typed letters and the next-best word.
-    private const val TYPO_MARGIN = 1.5f
-    private const val TYPO_LEAD = 0.5f
+    // the typed letters as a new word. Dec 15, 2026: no lead over the
+    // next-best word is needed any more; a typo left in the text is a
+    // miss either way, and in sentence tests requiring a lead only kept
+    // more typos without saving a single new name.
+    internal var TYPO_MARGIN = 1.5f
+    internal var TYPO_LEAD = 0f
     // Typed letters ARE a word: only when the taps were so far off that
     // another word is overwhelmingly more likely (an edge tap, never a
     // centre tap; see TapAccuracyTest.centreTapsOnRealWordsAreKept).
-    private const val REAL_WORD_MARGIN = 5.0f
-    private const val REAL_WORD_LEAD = 2.0f
+    internal var REAL_WORD_MARGIN = 5.0f
+    internal var REAL_WORD_LEAD = 2.0f
 
     fun shouldReplace(r: TapDecoder.Result): Boolean {
         if (!r.changed) return false

@@ -68,6 +68,8 @@ object SwipeDecoder {
     internal var SIGMA_LEN = 0.15f       // log ratio of path lengths
     private const val END_RADIUS = 1.25f      // how far from the landing key a word may start
     internal var LM_WEIGHT = 1.0f
+    internal var PAIR_WEIGHT = 0.25f
+    internal var UNIGRAM_NORM = 8.1f
     private const val PERSONAL_RANK = 150
     private const val MAX_LETTER_ERROR = 1.6f // above this the swipe matches nothing
 
@@ -121,7 +123,8 @@ object SwipeDecoder {
         personal: Collection<String> = emptyList(),
         context: Map<String, Int> = emptyMap(),
         maxResults: Int = 5,
-        ranks: IntArray? = null
+        ranks: IntArray? = null,
+        nextProb: Map<String, Float> = emptyMap()
     ): List<Result> {
         if (points.size < 2 || keys.size < 2 || keyW <= 0f || keyH <= 0f) return emptyList()
         // Key units: one key = 1 across, one row = 1 down.
@@ -172,6 +175,10 @@ object SwipeDecoder {
             val lr = ln((tLen + 0.5f) / (gLen + 0.5f))
             cost += lr * lr / (2f * SIGMA_LEN * SIGMA_LEN)
             cost += LM_WEIGHT * ln(effRank + 30f)
+            // Word-pair model, as in TapDecoder: P(word | previous word)
+            // mixed with the rank estimate, as a bonus on the rank cost.
+            val pb = nextProb[low]
+            if (pb != null && pb > 0f) cost -= LM_WEIGHT * ln(1f + PAIR_WEIGHT * pb * (effRank + 30f) * UNIGRAM_NORM)
             val ctx = context[low]
             if (ctx != null) cost -= if (ctx < 3) 2.2f else 1.4f
             insert(best, Result(display, cost, letterErr), maxResults)
