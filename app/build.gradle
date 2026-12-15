@@ -152,8 +152,10 @@ android {
         // color themes (14 to pick from, Classic follows
         // Light / Dark / System), every one contrast-
         // checked so keys stand out from the background.
-        versionCode = 51
-        versionName = "0.2.17"
+        // Code 53, Dec 15, 2026 (Wilson): touch-aware word check for
+        // tap typing, word-pair scoring for tap and swipe.
+        versionCode = 53
+        versionName = "0.2.19"
     }
 
     signingConfigs {
