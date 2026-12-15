@@ -111,6 +111,10 @@ class KeyboardView @JvmOverloads constructor(
     // can never become a swipe, whatever its path is.
     private var activePointerId: Int = -1
     private var multiTouchBlocked: Boolean = false
+    // Two-thumb rollover (Dec 14, 2026): true while this view
+    // feeds itself a made-up single-finger UP or DOWN, so the
+    // finger checks below let it through.
+    private var synthetic: Boolean = false
     var onCursorMove: ((Int) -> Unit)? = null
     var onCursorLineMove: ((Int) -> Unit)? = null
     var onWordChanged: ((String) -> Unit)? = null
@@ -1042,15 +1046,53 @@ class KeyboardView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                // Second thumb lands while the first is still
-                // down: this gesture is now two thumbs, not a
-                // swipe. Freeze it — later moves are ignored
-                // (see ACTION_MOVE), and the wasSwipe check
-                // in ACTION_UP is forced false while this
-                // flag is set. The second thumb's own tap
-                // is not started here; see ACTION_POINTER_UP
-                // for the trade-off that follows from that.
-                multiTouchBlocked = true
+                // Two-thumb rollover (Dec 14, 2026). Fast
+                // two-thumb typists land the next thumb
+                // before the last one lifts. The old code
+                // froze the gesture here and then threw
+                // BOTH taps away, so fast typing lost
+                // letters; Gboard and iOS keep both. Now,
+                // when the first finger is a plain tap (no
+                // swipe trace, flick, accent picker, space
+                // cursor or Delete repeat yet), it is
+                // committed right now, where that finger
+                // is, and the new finger starts a tap of
+                // its own. Code 39's guard still holds for
+                // a real glide or a held key: that gesture
+                // stays frozen as before and can never
+                // turn into a ghost swipe.
+                val firstIndex = event.findPointerIndex(activePointerId)
+                val newIndex = event.actionIndex
+                val simpleTap = firstIndex >= 0 && !multiTouchBlocked &&
+                    visitedLetters.distinct().size <= 1 &&
+                    !cursorMode && !variantMode && flickSecondary == null &&
+                    !(downAction == KeyAction.DELETE && event.eventTime - downTimeMs >= 450L) &&
+                    pathLength() < dp(20f)
+                if (!simpleTap) {
+                    multiTouchBlocked = true
+                    return true
+                }
+                val newId = event.getPointerId(newIndex)
+                val newX = event.getX(newIndex)
+                val newY = event.getY(newIndex)
+                val up = MotionEvent.obtain(
+                    downTimeMs, event.eventTime, MotionEvent.ACTION_UP,
+                    event.getX(firstIndex), event.getY(firstIndex), 0
+                )
+                val down = MotionEvent.obtain(
+                    event.eventTime, event.eventTime, MotionEvent.ACTION_DOWN,
+                    newX, newY, 0
+                )
+                synthetic = true
+                try {
+                    onTouchEvent(up)
+                    onTouchEvent(down)
+                } finally {
+                    synthetic = false
+                    up.recycle()
+                    down.recycle()
+                }
+                activePointerId = newId
                 return true
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -1072,6 +1114,27 @@ class KeyboardView @JvmOverloads constructor(
                 // thumb's lift will also commit nothing,
                 // because its DOWN was never recorded;
                 // it starts clean on its next DOWN.
+                if (!multiTouchBlocked) {
+                    // Rollover: the newer thumb lifted first.
+                    // Its tap is a whole tap, so commit it;
+                    // the older thumb was already committed
+                    // when this one landed, and its own lift
+                    // is ignored (activePointerId is cleared).
+                    val index = event.actionIndex
+                    val up = MotionEvent.obtain(
+                        downTimeMs, event.eventTime, MotionEvent.ACTION_UP,
+                        event.getX(index), event.getY(index), 0
+                    )
+                    synthetic = true
+                    try {
+                        onTouchEvent(up)
+                    } finally {
+                        synthetic = false
+                        up.recycle()
+                    }
+                    activePointerId = -1
+                    return true
+                }
                 activePointerId = -1
                 multiTouchBlocked = false
                 dismissKeyPopup()
@@ -1097,6 +1160,10 @@ class KeyboardView @JvmOverloads constructor(
                 // position would extend the first
                 // thumb's trace into a ghost swipe.
                 if (multiTouchBlocked) return true
+                // Rollover: only the finger this gesture
+                // belongs to moves it. event.x is pointer 0,
+                // which can be another thumb.
+                if (event.findPointerIndex(activePointerId) != 0) return true
                 // Flick to a secondary symbol, Nov 2, 2026:
                 // pull DOWN on a letter key to type the
                 // small symbol in its corner. Gated hard
@@ -1335,6 +1402,37 @@ class KeyboardView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                // Rollover: the last finger up is one whose tap
+                // was already committed (or never started), so
+                // it types nothing. Its state is cleared below
+                // by the same reset as a cancel.
+                val staleFinger = !synthetic &&
+                    event.actionMasked == MotionEvent.ACTION_UP &&
+                    event.getPointerId(0) != activePointerId
+                if (staleFinger) {
+                    spaceHeld = false
+                    handler.removeCallbacks(spaceCursorStart)
+                    handler.removeCallbacks(longPressRunnable)
+                    deleteRepeating = false
+                    handler.removeCallbacks(deleteRepeat)
+                    cursorMode = false
+                    variantMode = false
+                    variantSelected = -1
+                    dismissKeyPopup()
+                    pressedKey = null
+                    pressedRect = null
+                    flickSecondary = null
+                    flickPull = 0f
+                    downKey = null
+                    downAction = null
+                    swipePoints.clear()
+                    swipeTimes.clear()
+                    visitedLetters.clear()
+                    activePointerId = -1
+                    multiTouchBlocked = false
+                    invalidate()
+                    return true
+                }
                 spaceHeld = false
                 handler.removeCallbacks(spaceCursorStart)
                 handler.removeCallbacks(longPressRunnable)
