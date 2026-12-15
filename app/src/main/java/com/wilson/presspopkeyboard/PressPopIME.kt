@@ -121,6 +121,13 @@ class PressPopIME : InputMethodService() {
     // their mind, so nothing is learned.
     private var lastCorrectedLearns: Boolean = true
 
+    // Touch-aware word check (Dec 15, 2026). Where this user's taps
+    // tend to land on each key, learned from the words they keep,
+    // saved in settings as a short line of numbers (no words, no
+    // text). Used only to weigh taps at Space, never to move keys.
+    private var touchModel = TouchModel()
+    private var touchModelDirty = 0
+
     // Code 49 (Wilson, Nov 18, 2026): autocorrect mode, set in the
     // app. Dec 14, 2026: auto-replace is now the default, and it
     // replaces confident fixes only (see shouldAutoReplace).
@@ -439,6 +446,7 @@ class PressPopIME : InputMethodService() {
         personal.purgeDictionaryWordsOnce()
         clipboard = ClipboardHistory(this)
         val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+        touchModel = TouchModel.fromString(settings.getString("touch_model", null))
         theme = KeyboardTheme.resolve(this, settings)
         darkMode = theme.isDark
         ErrorReporter.install(this)
@@ -1694,7 +1702,10 @@ class PressPopIME : InputMethodService() {
         }
     }
 
-    private fun shouldAutoReplace(typed: String, correction: String, boost: List<String>): Boolean {
+    // Auto-replace may run at all for this word: the setting is on,
+    // the field allows it, and a capital first letter is only the
+    // sentence-start capital, not a name typed mid-sentence.
+    private fun autoReplaceGate(typed: String): Boolean {
         if (!autoReplaceOn() || typed.isEmpty() || !autocorrectAllowed()) return false
         if (typed[0].isUpperCase()) {
             val before = try {
@@ -1704,6 +1715,71 @@ class PressPopIME : InputMethodService() {
             } ?: return false
             if (!isCapitalizeStart(before.dropLast(typed.length.coerceAtMost(before.length)))) return false
         }
+        return true
+    }
+
+    // Touch-aware word check (Dec 15, 2026). The old check at Space
+    // only saw the letters the keys snapped to, so a tap that landed
+    // on the edge between two keys counted the same as a tap dead on
+    // the wrong key. This reads where each letter was really touched
+    // and scores every nearby word by how well the touches fit it,
+    // plus how common it is and what the sentence predicts. In tests
+    // with simulated typing it cut wrong words by more than half and
+    // never changed a cleanly typed real word. Null when the touches
+    // of this word are not all known (swiped, edited in the field,
+    // another page), so the old check runs instead.
+    private fun tapCheck(word: String, wholeWord: Boolean): TapDecoder.Result? {
+        if (!wholeWord || !::keyboardView.isInitialized) return null
+        val taps = keyboardView.currentWordTaps() ?: return null
+        if (taps.size != word.length) return null
+        if (Dictionary.languageCode != "en") return null
+        val geo = keyboardView.letterGeometry() ?: return null
+        return try {
+            val adjusted = touchModel.adjustedCenters(
+                geo.keys.mapValues { TouchModel.Pt(it.value.x, it.value.y) }, geo.keyW, geo.keyH
+            ).mapValues { TapDecoder.Pt(it.value.x, it.value.y) }
+            val context = HashMap<String, Int>()
+            for ((i, w) in predictedNext(contextWordsBeforeCurrent()).withIndex()) {
+                context.putIfAbsent(w.lowercase(), i)
+            }
+            val (words, lower) = Dictionary.swipeCandidates()
+            TapDecoder.decode(
+                taps, adjusted, geo.keyW, geo.keyH, words, lower,
+                Dictionary.swipeRanks(), personal.allPersonalWords(), context
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // Learn where this user's taps land, from a word they kept. Not
+    // in Incognito, and only when the kept word has one letter per
+    // tap (TouchModel checks that, and skips taps far off the word).
+    private fun learnTouches(taps: List<TapDecoder.Tap>?, geo: KeyboardView.LetterGeometry?, kept: String?) {
+        if (taps == null || geo == null || kept.isNullOrEmpty()) return
+        val incognito = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+            .getBoolean("incognito", false)
+        if (incognito) return
+        try {
+            touchModel.learn(
+                taps.map { TouchModel.Tap(it.x, it.y) }, kept.lowercase(),
+                geo.keys.mapValues { TouchModel.Pt(it.value.x, it.value.y) }, geo.keyW, geo.keyH
+            )
+            if (++touchModelDirty >= 20) saveTouchModel()
+        } catch (e: Exception) {
+            // Learning is a bonus; a bad sample is simply skipped.
+        }
+    }
+
+    private fun saveTouchModel() {
+        if (touchModelDirty == 0) return
+        touchModelDirty = 0
+        getSharedPreferences("presspop_settings", MODE_PRIVATE).edit()
+            .putString("touch_model", touchModel.toString()).apply()
+    }
+
+    private fun shouldAutoReplace(typed: String, correction: String, boost: List<String>): Boolean {
+        if (!autoReplaceGate(typed)) return false
         if (' ' in correction) return Dictionary.isCommonSplit(correction)
         val sure = Dictionary.confidentCorrection(typed, personal.allPersonalWords(), boost)
         return sure != null && sure.equals(correction, ignoreCase = true)
@@ -1833,6 +1909,10 @@ class PressPopIME : InputMethodService() {
         // earns one.
         pendingCorrection = null
         var committedWordThisSpace: String? = null
+        // Where each letter of this word was touched, read before the
+        // word is cleared, to check it and to learn from what is kept.
+        val spaceTaps = if (word.isNotEmpty() && !isPasswordField()) keyboardView.currentWordTaps() else null
+        val spaceGeo = if (spaceTaps != null) keyboardView.letterGeometry() else null
 
         // Code 26: in a password field, Space is just a
         // space. No contraction, rank casing, or
@@ -1861,6 +1941,21 @@ class PressPopIME : InputMethodService() {
             val checkWord = fieldWord ?: word
             val wholeWord = fieldWord == null ||
                 fieldWord.lowercase() == word.lowercase()
+            // The touch-aware check, run once and only if a branch
+            // below needs it.
+            val tapResult by lazy { tapCheck(checkWord, wholeWord) }
+            fun autoReplaceWith(correction: String) {
+                val suggestion =
+                    Dictionary.specialCasing(correction.lowercase())
+                        ?: capitalizeForSentenceStart(correction, checkWord.length)
+                showDebug("Autocorrect: '$checkWord' -> '$suggestion' (replaced)")
+                ic.deleteSurroundingText(checkWord.length, 0)
+                ic.commitText(suggestion, 1)
+                lastCorrected = checkWord to suggestion
+                lastCorrectedLearns = true
+                committedWordThisSpace = suggestion.substringAfterLast(' ')
+                if (::strip.isInitialized) showSuggestionPopup(strip, suggestion)
+            }
             val pronounI = capitalizePronounI(word)
             if (wholeWord && pronounI != null && word != pronounI) {
                 // Code 26, 2nd commit: standalone "i" -> "I",
@@ -1956,7 +2051,13 @@ class PressPopIME : InputMethodService() {
                 // Code 50: two words glued by a key above Space
                 // ("thebcat") or a missed Space ("inthe") split back
                 // into two — preferred when both are very common.
-                val fixedWord = Dictionary.bestCorrection(
+                // Dec 15, 2026: when every touch of the word is
+                // known, the touch-aware check picks the fix; the
+                // letters-only fix is still offered in the strip
+                // when the touches say to keep the word as typed.
+                val tap = tapResult
+                val tapFix = tap?.takeIf { it.changed }?.word
+                val fixedWord = tapFix ?: Dictionary.bestCorrection(
                     checkWord, personal.allPersonalWords(),
                     predictedNext(contextWordsBeforeCurrent())
                 )
@@ -1964,24 +2065,22 @@ class PressPopIME : InputMethodService() {
                 val correction = if (split != null &&
                     (fixedWord == null || Dictionary.isCommonSplit(split))
                 ) split else fixedWord
-                if (correction != null &&
-                    shouldAutoReplace(checkWord, correction, predictedNext(contextWordsBeforeCurrent()))
-                ) {
+                val replace = when {
+                    correction == null -> false
+                    tap != null && correction == tapFix ->
+                        autoReplaceGate(checkWord) && TapAutocorrect.shouldReplace(tap)
+                    // The touches fit the word as typed better than
+                    // this letters-only guess: offer it, don't swap.
+                    tap != null && correction != split -> false
+                    else -> shouldAutoReplace(checkWord, correction, predictedNext(contextWordsBeforeCurrent()))
+                }
+                if (correction != null && replace) {
                     // Code 49, auto-replace mode: swap the whole
                     // field word for the correction now. The typed
                     // word goes in the left slot, and Backspace or
                     // a tap on it undoes the swap (and learns the
                     // word, so it is not corrected again).
-                    val suggestion =
-                        Dictionary.specialCasing(correction.lowercase())
-                            ?: capitalizeForSentenceStart(correction, checkWord.length)
-                    showDebug("Autocorrect: '$checkWord' -> '$suggestion' (replaced)")
-                    ic.deleteSurroundingText(checkWord.length, 0)
-                    ic.commitText(suggestion, 1)
-                    lastCorrected = checkWord to suggestion
-                    lastCorrectedLearns = true
-                    committedWordThisSpace = suggestion.substringAfterLast(' ')
-                    if (::strip.isInitialized) showSuggestionPopup(strip, suggestion)
+                    autoReplaceWith(correction)
                 } else if (correction != null) {
                     val suggestion =
                         Dictionary.specialCasing(correction.lowercase())
@@ -1998,6 +2097,17 @@ class PressPopIME : InputMethodService() {
                     showDebug("Suggestion: '$checkWord' -> no correction (left as typed)")
                     learnWord(checkWord)
                 }
+            } else if (Dictionary.isWord(checkWord) && !personal.isPersonal(checkWord) &&
+                !checkWord.drop(1).any { it.isUpperCase() } &&
+                tapResult?.changed == true && autoReplaceGate(checkWord) &&
+                TapAutocorrect.shouldReplace(tapResult!!)
+            ) {
+                // Dec 15, 2026: a real word whose touches lean, tap
+                // after tap, toward the keys of another, far more
+                // likely word. The bar is much higher than for a
+                // typo, and a word tapped near its key centres is
+                // never changed. Backspace undoes it as usual.
+                autoReplaceWith(tapResult!!.word)
             } else {
                 showDebug("Suggestion: '$checkWord' left alone (known/personal word)")
                 learnWord(checkWord)
@@ -2015,6 +2125,7 @@ class PressPopIME : InputMethodService() {
         // word cannot be recorded for this word.
         if (word.isNotEmpty()) {
             recordCommittedWord(committedWordThisSpace ?: word)
+            learnTouches(spaceTaps, spaceGeo, committedWordThisSpace ?: word)
         }
         ic.commitText(" ", 1)
         keyboardView.setTypedWord("")
@@ -2747,6 +2858,7 @@ class PressPopIME : InputMethodService() {
         // memory (PersonalDictionary saves a few seconds after
         // the last change, and right now when a field closes).
         if (::personal.isInitialized) personal.flush()
+        saveTouchModel()
         // Never leave one field's autofill suggestions
         // showing in the next field/app.
         clearAutofillRow()

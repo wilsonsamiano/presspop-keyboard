@@ -308,6 +308,78 @@ class KeyboardView @JvmOverloads constructor(
         onWordChanged?.invoke(typedWord)
     }
 
+    // Touch-aware word check (Dec 15, 2026): where each letter of the
+    // word being typed was actually touched, in view pixels, one entry
+    // per letter. Only PressPopIME's Space check reads it
+    // (TapDecoder), to weigh a near-miss tap by how far it landed from
+    // each key. It never changes which key a tap types or how keys
+    // look (the Nov 2 rule: a precise tap always types the key it hit).
+    private val wordTaps = ArrayList<TapDecoder.Tap>()
+
+    /** Drops taps past the end of typedWord (Delete) and forgets them
+     * all if they no longer spell its start (the word came back from
+     * the field, an accent was picked, the word was cleared). */
+    private fun trimWordTaps() {
+        while (wordTaps.size > typedWord.length) wordTaps.removeAt(wordTaps.size - 1)
+        for (i in wordTaps.indices) {
+            if (wordTaps[i].ch != typedWord[i]) {
+                wordTaps.clear()
+                return
+            }
+        }
+    }
+
+    /** Call just before a tapped letter is added to typedWord. */
+    private fun recordWordTap(x: Float, y: Float, ch: Char) {
+        trimWordTaps()
+        if (wordTaps.size == typedWord.length) {
+            wordTaps.add(TapDecoder.Tap(x, y, ch))
+        } else {
+            // Some earlier letter of this word has no touch point
+            // (typed by a swipe, read from the field), so this word
+            // is checked the old way at Space.
+            wordTaps.clear()
+        }
+    }
+
+    /** The touch point of every letter of the current word, or null
+     * when they are not all known. */
+    fun currentWordTaps(): List<TapDecoder.Tap>? {
+        trimWordTaps()
+        return if (typedWord.isNotEmpty() && wordTaps.size == typedWord.length) {
+            wordTaps.toList()
+        } else null
+    }
+
+    /** Letter key centres and key pitch (key plus gap) on the letters
+     * page, in the same view pixels as [currentWordTaps]. */
+    class LetterGeometry(val keys: Map<Char, TapDecoder.Pt>, val keyW: Float, val keyH: Float)
+
+    fun letterGeometry(): LetterGeometry? {
+        if (mode != KeyboardMode.LETTERS) return null
+        val centers = HashMap<Char, TapDecoder.Pt>()
+        val widths = ArrayList<Float>()
+        val rowCenters = sortedSetOf<Float>()
+        for (kr in keyRects) {
+            val k = kr.key
+            if (k.action == KeyAction.CHAR && k.output.length == 1 && k.output[0].isLetter()) {
+                val c = k.output[0].lowercaseChar()
+                if (c in 'a'..'z' && !centers.containsKey(c)) {
+                    centers[c] = TapDecoder.Pt(kr.rect.centerX(), kr.rect.centerY())
+                    widths.add(kr.rect.width())
+                    rowCenters.add(kr.rect.centerY())
+                }
+            }
+        }
+        if (centers.size < 20) return null
+        widths.sort()
+        val keyW = widths[widths.size / 2] + gap
+        val rows = rowCenters.toList()
+        val keyH = if (rows.size >= 2) (rows.last() - rows.first()) / (rows.size - 1) else rowHeight + gap
+        if (keyW <= 0f || keyH <= 0f) return null
+        return LetterGeometry(centers, keyW, keyH)
+    }
+
     private var rows: List<List<Key>> = emptyList()
 
     private data class KeyRect(val key: Key, val rect: RectF)
@@ -1622,6 +1694,7 @@ class KeyboardView @JvmOverloads constructor(
                             // try to correct "word," as if it were a word.
                             if (key.output.length == 1 && key.output[0].isLetter()) {
                                 if (key.output[0].isUpperCase()) typedWordHadUpper = true
+                                recordWordTap(downPoint.x, downPoint.y, key.output[0].lowercaseChar())
                                 typedWord += key.output.lowercase()
                             } else {
                                 typedWord = ""
