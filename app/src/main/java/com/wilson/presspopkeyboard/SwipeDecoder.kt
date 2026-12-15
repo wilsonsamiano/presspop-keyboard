@@ -59,15 +59,15 @@ object SwipeDecoder {
     // Tuned on simulated swipes (see SwipeAccuracyTest). Distances are
     // in key units: 1.0 = one key pitch across, one row pitch down.
     private const val SAMPLES = 48
-    private const val SIGMA_ALIGN = 0.6f      // letter-to-swipe distance
-    private const val SIGMA_COVER = 0.42f     // swipe-to-word-path distance
-    private const val COVER_WEIGHT = 10f      // effective points for coverage
-    private const val PROP_WEIGHT = 2f        // point-by-point shape match
-    private const val SIGMA_PROP = 0.6f
-    private const val SIGMA_END = 0.4f  // first/last letter vs touch-down/lift, extra
-    private const val SIGMA_LEN = 0.15f       // log ratio of path lengths
+    internal var SIGMA_ALIGN = 0.6f      // letter-to-swipe distance
+    internal var SIGMA_COVER = 0.42f     // swipe-to-word-path distance
+    internal var COVER_WEIGHT = 10f      // effective points for coverage
+    internal var PROP_WEIGHT = 2f        // point-by-point shape match
+    internal var SIGMA_PROP = 0.6f
+    internal var SIGMA_END = 0.4f  // first/last letter vs touch-down/lift, extra
+    internal var SIGMA_LEN = 0.15f       // log ratio of path lengths
     private const val END_RADIUS = 1.25f      // how far from the landing key a word may start
-    private const val LM_WEIGHT = 1.0f
+    internal var LM_WEIGHT = 1.0f
     private const val PERSONAL_RANK = 150
     private const val MAX_LETTER_ERROR = 1.6f // above this the swipe matches nothing
 

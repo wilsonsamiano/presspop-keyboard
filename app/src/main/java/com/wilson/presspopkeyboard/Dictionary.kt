@@ -1005,10 +1005,26 @@ object Dictionary {
     // same stem and ending is still a spelling fix of that form
     // ("occured" -> "occurred", "realy" -> "really") and may apply.
     private val ENDINGS = listOf("ing", "ed", "d", "es", "s", "er", "ers", "y", "ly", "ies", "ied")
+
+    /**
+     * Dec 2026, for TapDecoder: true when Space must never replace
+     * [typed] with [fix] by itself (text-speak and slang the list lacks,
+     * or a known word plus an ending, like "texting"). The same guards
+     * confidentCorrection uses.
+     */
+    fun neverAutoFix(typed: String, fix: String): Boolean {
+        val w = typed.lowercase()
+        if (w in NEVER_AUTOCORRECT) return true
+        ensureIndex()
+        return looksLikeInflection(w, fix.lowercase())
+    }
     private fun looksLikeInflection(w: String, fix: String): Boolean {
         for (e in ENDINGS) {
             if (w.length - e.length < 3 || !w.endsWith(e)) continue
             val stem = w.dropLast(e.length)
+            // A bare "d" ending is only an inflection after an "e"
+            // ("vibed"); "sportd" is a slip of "sports", not a new word.
+            if (e == "d" && !stem.endsWith("e")) continue
             val known = stem in wordSet ||
                 // "zoomed" -> "zoom", "googled" -> "google"
                 (e in setOf("ing", "ed", "er", "ers") && (stem + "e") in wordSet) ||

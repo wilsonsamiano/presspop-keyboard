@@ -62,7 +62,7 @@ class SwipeAccuracyTest {
     }
 
     /** A simulated human swipe for [word]. */
-    private fun simulate(word: String, sigma: Float, rnd: Random): List<Pt> {
+    internal fun simulate(word: String, sigma: Float, rnd: Random): List<Pt> {
         val letters = collapse(word)
         val bx = rnd.nextGaussian() * 0.08 * W
         val by = (0.10 + rnd.nextGaussian() * 0.08) * H
@@ -113,7 +113,7 @@ class SwipeAccuracyTest {
         return out
     }
 
-    private fun decode(points: List<Pt>, context: Map<String, Int> = emptyMap()): List<String> {
+    internal fun decode(points: List<Pt>, context: Map<String, Int> = emptyMap()): List<String> {
         val (words, lower) = Dictionary.swipeCandidates()
         return SwipeDecoder.decode(points, CENTERS, W, H, words, lower, context = context, ranks = Dictionary.swipeRanks()).map { it.word }
     }
