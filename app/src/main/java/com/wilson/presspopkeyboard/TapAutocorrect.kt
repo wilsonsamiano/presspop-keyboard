@@ -16,7 +16,8 @@ object TapAutocorrect {
     // Typed letters ARE a word: only when the taps were so far off that
     // another word is overwhelmingly more likely (an edge tap, never a
     // centre tap; see TapAccuracyTest.centreTapsOnRealWordsAreKept).
-    internal var REAL_WORD_MARGIN = 5.0f
+    // Dec 17, 2026: 4 (was 5); centre taps are still never changed.
+    internal var REAL_WORD_MARGIN = 4.0f
     internal var REAL_WORD_LEAD = 2.0f
 
     // An EARLIER word, checked again once the word after it is typed

@@ -68,7 +68,7 @@ object SwipeDecoder {
     internal var SIGMA_LEN = 0.15f       // log ratio of path lengths
     private const val END_RADIUS = 1.25f      // how far from the landing key a word may start
     internal var LM_WEIGHT = 1.0f
-    internal var PAIR_WEIGHT = 0.25f
+    internal var PAIR_WEIGHT = 0.5f    // Dec 17, 2026: was 0.25, before the full book pairs
     internal var UNIGRAM_NORM = 8.1f
     private const val PERSONAL_RANK = 150
     private const val MAX_LETTER_ERROR = 1.6f // above this the swipe matches nothing
@@ -201,6 +201,43 @@ object SwipeDecoder {
             for (i in list) consider(words[i], lower[i], rankAt(i))
         }
         return best
+    }
+
+    // The word AFTER (Dec 17, 2026): once the next word is in, a swipe's
+    // runners-up are scored again by how well that word follows each of
+    // them, so "to much" becomes "too much" and "if was" becomes "it was".
+    // Same mix as the word before: P(next | word) against how common the
+    // next word is on its own.
+    internal var FOLLOW_WEIGHT = 0.5f
+    internal var NEXT_MARGIN = 1.0f
+
+    /**
+     * The swipe's best few words [results] (from [decode]) scored again
+     * now that [next] follows. Returns the word to swap in for
+     * [committed], or null to keep it.
+     */
+    fun recheckWithNext(
+        results: List<Result>,
+        committed: String,
+        followProb: (String) -> Float,
+        followRank: Int
+    ): String? {
+        if (results.size < 2) return null
+        val c = committed.lowercase()
+        var bestWord: String? = null
+        var bestCost = Float.MAX_VALUE
+        var committedCost = Float.MAX_VALUE
+        for (r in results) {
+            val low = r.word.lowercase()
+            val pf = followProb(low)
+            var cost = r.score
+            if (pf > 0f) cost -= LM_WEIGHT * ln(1f + FOLLOW_WEIGHT * pf * (followRank + 30f) * UNIGRAM_NORM)
+            if (low == c) committedCost = minOf(committedCost, cost)
+            if (cost < bestCost) { bestCost = cost; bestWord = r.word }
+        }
+        if (bestWord == null || committedCost == Float.MAX_VALUE) return null
+        if (bestWord.lowercase() == c) return null
+        return if (committedCost - bestCost >= NEXT_MARGIN) bestWord else null
     }
 
     private fun insert(list: ArrayList<Result>, r: Result, cap: Int) {

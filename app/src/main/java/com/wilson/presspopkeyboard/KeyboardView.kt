@@ -88,6 +88,10 @@ class KeyboardView @JvmOverloads constructor(
     // first, the committed word excluded), so PressPopIME can
     // offer one in the strip as a one-tap swap, like Gboard.
     var lastSwipeAlternatives: List<String> = emptyList()
+    // Dec 17, 2026: the last swipe's scored candidates, best first, so
+    // PressPopIME can check the swiped word again once the next word is
+    // known ("to much" -> "too much").
+    var lastSwipeResults: List<SwipeDecoder.Result> = emptyList()
 
     /**
      * The last swipe's path and key geometry, for the opt-in private
@@ -1050,6 +1054,7 @@ class KeyboardView @JvmOverloads constructor(
     // in lastSwipeAlternatives for the strip, as before.
     private fun shapeMatch(): String? {
         lastSwipeAlternatives = emptyList()
+        lastSwipeResults = emptyList()
         lastSwipeSample = null
         lastShapeScoreDp = null
         if (swipePoints.size < 2) return null
@@ -1097,6 +1102,7 @@ class KeyboardView @JvmOverloads constructor(
                 pairProbFor?.invoke(prev) ?: NgramModel.nextProb(prev) else emptyMap()
         )
         val best = results.firstOrNull() ?: return null
+        lastSwipeResults = results.take(10)
         lastShapeScoreDp = (best.letterError * keyW / resources.displayMetrics.density).roundToInt()
         val bestLower = best.word.lowercase()
         lastSwipeAlternatives = results.drop(1).map { it.word }

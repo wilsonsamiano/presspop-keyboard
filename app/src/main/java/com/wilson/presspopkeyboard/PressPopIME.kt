@@ -205,6 +205,15 @@ class PressPopIME : InputMethodService() {
     )
     private var lastSpaceWord: SpaceWord? = null
 
+    // Next-word check for swipes (Dec 17, 2026): the last swiped word
+    // as committed, with the swipe's scored candidates, kept until the
+    // next word. Swipes of to/too, of/off or as/ass trace the same
+    // shape, so the word after often settles which one was meant.
+    // Null when the word was a password, personal, expanded (dont ->
+    // don't), or not English.
+    private class SwipedWord(val committed: String, val results: List<SwipeDecoder.Result>)
+    private var lastSwipedWord: SwipedWord? = null
+
     // Last word committed in this session, for next-word
     // prediction (code 20). Updated whenever a word is
     // committed by tapping, swiping, Space, or a suggestion.
@@ -1225,6 +1234,12 @@ class PressPopIME : InputMethodService() {
             // correction suggestion from an earlier word.
             pendingCorrection = null
             val ic = currentInputConnection
+            // The word before this one, tapped or swiped, is checked
+            // again below once this word is in.
+            val earlierTap = lastSpaceWord
+            lastSpaceWord = null
+            val earlierSwipe = lastSwipedWord
+            lastSwipedWord = null
             // Auto-space after a swiped word, Oct 29, 2026 (Wilson):
             // a landed swipe used to leave the cursor right after
             // the word, so the user still had to press Space before
@@ -1296,6 +1311,17 @@ class PressPopIME : InputMethodService() {
             }
             recordCommittedWord(swipedWord)
             if (!isPasswordField()) learnWord(swipedWord)
+            if (ic != null && !isPassword) {
+                if (earlierSwipe != null) fixEarlierSwipe(ic, earlierSwipe, committedForm, " ")
+                else if (earlierTap != null) fixEarlierWord(ic, earlierTap, committedForm, " ")
+                val results = keyboardView.lastSwipeResults
+                if (Dictionary.languageCode == "en" && results.size >= 2 &&
+                    committedForm.equals(word, ignoreCase = true) &&
+                    !personal.isPersonal(word)
+                ) {
+                    lastSwipedWord = SwipedWord(committedForm, results)
+                }
+            }
             // Private typing log: hold this swipe until the next word.
             flushSwipeLog()
             val sample = keyboardView.lastSwipeSample
@@ -2265,6 +2291,8 @@ class PressPopIME : InputMethodService() {
         // checked again below, now that this word is known.
         val earlier = lastSpaceWord
         lastSpaceWord = null
+        val earlierSwipe = lastSwipedWord
+        lastSwipedWord = null
         val wordsBefore = if (spaceTaps != null) contextWordsBeforeCurrent() else emptyList()
 
         // Code 26: in a password field, Space is just a
@@ -2485,6 +2513,11 @@ class PressPopIME : InputMethodService() {
         ) {
             fixEarlierWord(ic, earlier, word)
         }
+        if (word.isNotEmpty() && earlierSwipe != null && committedWordThisSpace == null &&
+            pendingCorrection == null
+        ) {
+            fixEarlierSwipe(ic, earlierSwipe, word)
+        }
         if (word.isNotEmpty()) {
             recordCommittedWord(committedWordThisSpace ?: word)
             learnTouches(spaceTaps, spaceGeo, committedWordThisSpace ?: word)
@@ -2522,16 +2555,19 @@ class PressPopIME : InputMethodService() {
      * the strip. Never on a personal word, inside a password or
      * address field, or in other languages.
      */
-    private fun fixEarlierWord(ic: android.view.inputmethod.InputConnection, e: SpaceWord, next: String) {
+    private fun fixEarlierWord(
+        ic: android.view.inputmethod.InputConnection, e: SpaceWord, next: String, after: String = ""
+    ) {
         try {
             if (!autocorrectAllowed() || Dictionary.languageCode != "en") return
             if (!Dictionary.isWord(next) || personal.isPersonal(e.typed)) return
-            if (fieldWordBeforeCursor()?.equals(next) == false) return
+            if (after.isEmpty() && fieldWordBeforeCursor()?.equals(next) == false) return
             val c1 = e.typed
             val pair = "$c1 $next"
-            val before = ic.getTextBeforeCursor(pair.length + 64, 0)?.toString() ?: return
-            if (!before.endsWith(pair)) return
-            val head = before.dropLast(pair.length)
+            val tail = pair + after
+            val before = ic.getTextBeforeCursor(tail.length + 64, 0)?.toString() ?: return
+            if (!before.endsWith(tail)) return
+            val head = before.dropLast(tail.length)
             if (head.isNotEmpty() && (head.last().isLetterOrDigit() || head.last() == '\'')) return
             if (c1[0].isUpperCase() && !isCapitalizeStart(head)) return
             val geo = e.geo
@@ -2555,8 +2591,8 @@ class PressPopIME : InputMethodService() {
             val fixedPair = "$fix $next"
             if (autoReplaceOn()) {
                 showDebug("Context fix: '$c1' -> '$fix' (before '$next')")
-                ic.deleteSurroundingText(pair.length, 0)
-                ic.commitText(fixedPair, 1)
+                ic.deleteSurroundingText(tail.length, 0)
+                ic.commitText(fixedPair + after, 1)
                 lastCorrected = pair to fixedPair
                 lastCorrectedLearns = true
                 swapCommittedWord(c1, fix)
@@ -2567,6 +2603,57 @@ class PressPopIME : InputMethodService() {
             if (::strip.isInitialized) showSuggestionPopup(strip, fixedPair)
         } catch (ex: Exception) {
             // The fix is a bonus; the words stay as typed.
+        }
+    }
+
+    /**
+     * Next-word check for swipes (Dec 17, 2026): the swiped word [e]
+     * is scored again with [next] after it, and swapped when the next
+     * word makes another of the swipe's candidates clearly likelier
+     * (SwipeDecoder.recheckWithNext): "to much" -> "too much", "of
+     * the" stays. [after] is what follows [next] in the field already
+     * (a space after a swiped word). Same rules as [fixEarlierWord]:
+     * with autocorrect on, both words are swapped and Backspace or the
+     * left slot undoes it; with it off, the fix is only offered.
+     */
+    private fun fixEarlierSwipe(
+        ic: android.view.inputmethod.InputConnection, e: SwipedWord, next: String, after: String = ""
+    ) {
+        try {
+            if (!autocorrectAllowed() || Dictionary.languageCode != "en") return
+            if (!Dictionary.isWord(next)) return
+            val c1 = e.committed
+            val pair = "$c1 $next"
+            val tail = pair + after
+            val before = ic.getTextBeforeCursor(tail.length + 64, 0)?.toString() ?: return
+            if (!before.endsWith(tail)) return
+            val head = before.dropLast(tail.length)
+            if (head.isNotEmpty() && (head.last().isLetterOrDigit() || head.last() == '\'')) return
+            if (c1[0].isUpperCase() && !isCapitalizeStart(head)) return
+            val alt = SwipeDecoder.recheckWithNext(
+                e.results, c1, followProbFor(next), Dictionary.rankOf(next.lowercase()) ?: 20000
+            ) ?: return
+            if (personal.isPersonal(alt) && !Dictionary.isWord(alt)) return
+            val altBase = Dictionary.CONTRACTIONS[alt.lowercase()] ?: alt
+            val altWord = capitalizePronounI(altBase)
+                ?: Dictionary.specialCasing(altBase.lowercase()) ?: altBase
+            val fix = if (c1[0].isUpperCase()) altWord.replaceFirstChar { it.uppercaseChar() } else altWord
+            if (fix == c1) return
+            val fixedPair = "$fix $next"
+            if (autoReplaceOn()) {
+                showDebug("Swipe context fix: '$c1' -> '$fix' (before '$next')")
+                ic.deleteSurroundingText(tail.length, 0)
+                ic.commitText(fixedPair + after, 1)
+                lastCorrected = pair to fixedPair
+                lastCorrectedLearns = true
+                swapCommittedWord(c1, fix)
+            } else {
+                showDebug("Swipe context suggestion: '$c1' -> '$fix' (before '$next')")
+                pendingCorrection = pair to fixedPair
+            }
+            if (::strip.isInitialized) showSuggestionPopup(strip, fixedPair)
+        } catch (ex: Exception) {
+            // The check is a bonus; the words stay as swiped.
         }
     }
 
@@ -3302,6 +3389,7 @@ class PressPopIME : InputMethodService() {
         lastCorrected = null
         lastSwipeAlternative = null
         lastSpaceWord = null
+        lastSwipedWord = null
         lastSpaceTap = 0L
         if (keyboardView.typedWord.isNotEmpty()) keyboardView.setTypedWord("")
         refreshSuggestions("")
@@ -3424,6 +3512,7 @@ class PressPopIME : InputMethodService() {
             keyboardView.setTypedWord("")
             lastCorrected = null
             lastSpaceWord = null
+            lastSwipedWord = null
             refreshDarkMode()
             refreshSuggestions("")
             // Capitalize the first letter of a fresh/empty field, or

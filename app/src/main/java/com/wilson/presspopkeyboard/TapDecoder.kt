@@ -70,6 +70,14 @@ object TapDecoder {
     internal var OMIT_DOUBLE_COST = 1.6f // second of a doubled letter not typed
     internal var INSERT_COST = 6f       // a tap with no letter
     internal var INSERT_REPEAT_COST = 2.2f // the same key tapped twice by mistake
+    // An extra tap that landed right beside the letter before or after
+    // it: a finger brushing two keys at once (Dec 17, 2026). Costs
+    // INSERT_NEAR_COST plus INSERT_NEAR_SCALE times how far it was from
+    // that letter's key, never more than INSERT_COST. Set on sentence
+    // tests: fewer wrong words, no correct word changed; any lower and
+    // new names typed cleanly start being changed (TapAccuracyTest).
+    internal var INSERT_NEAR_COST = 3f
+    internal var INSERT_NEAR_SCALE = 0.5f
     internal var TRANSPOSE_COST = 2.9f  // two letters typed in swapped order
     internal var LM_WEIGHT = 1.0f
     internal var LM_OFFSET = 60f
@@ -86,7 +94,8 @@ object TapDecoder {
     // Word-pair model weight: lambda / (1 - lambda) of the mix, and
     // the sum of 1/(rank + LM_OFFSET) over the word list, which turns
     // a rank into a probability.
-    internal var PAIR_WEIGHT = 0.25f
+    // Dec 17, 2026: 0.5 with the full book pair table (was 0.25).
+    internal var PAIR_WEIGHT = 0.5f
     internal var UNIGRAM_NORM = 7.4f
     // The word AFTER (Dec 2026, whole-word fix from context): how well
     // the next word follows each candidate, P(next | word), mixed the
@@ -292,6 +301,15 @@ object TapDecoder {
         )
     }
 
+    /** Price of tap [row] being an extra tap between letters [a] and [b] (-1 = none). */
+    private fun insertCost(row: FloatArray, a: Int, b: Int): Float {
+        var near = Float.MAX_VALUE
+        if (a >= 0) near = row[a]
+        if (b >= 0 && row[b] < near) near = row[b]
+        if (near == Float.MAX_VALUE) return INSERT_COST
+        return min(INSERT_COST, INSERT_NEAR_COST + INSERT_NEAR_SCALE * near.coerceAtLeast(0f))
+    }
+
     /**
      * Cheapest alignment of the word's [letters] to the taps (whose
      * typed letters are [typed]): match, missed letter, extra tap,
@@ -307,13 +325,15 @@ object TapDecoder {
         var prev2 = s0; var prev = s1; var cur = s2
         // Row i = letters consumed, column j = taps consumed.
         prev[0] = 0f
+        val first = if (n > 0) letters[0] - 'a' else -1
         for (j in 1..m) {
             val rep = j > 1 && typed[j - 1] == typed[j - 2]
-            prev[j] = prev[j - 1] + if (rep) INSERT_REPEAT_COST else INSERT_COST
+            prev[j] = prev[j - 1] + if (rep) INSERT_REPEAT_COST else insertCost(touch[j - 1], -1, first)
         }
         var prevMin = 0f
         for (i in 1..n) {
             val li = letters[i - 1] - 'a'
+            val nextLi = if (i < n) letters[i] - 'a' else -1
             val doubled = i > 1 && letters[i - 1] == letters[i - 2]
             cur[0] = prev[0] + if (doubled) OMIT_DOUBLE_COST else OMIT_COST
             var rowMin = cur[0]
@@ -324,7 +344,7 @@ object TapDecoder {
                 if (omit < v) v = omit
                 // Tap j has no letter.
                 val rep = j > 1 && typed[j - 1] == typed[j - 2]
-                val ins = cur[j - 1] + if (rep) INSERT_REPEAT_COST else INSERT_COST
+                val ins = cur[j - 1] + if (rep) INSERT_REPEAT_COST else insertCost(touch[j - 1], li, nextLi)
                 if (ins < v) v = ins
                 // Letters i-1, i typed as taps j, j-1.
                 if (i > 1 && j > 1) {

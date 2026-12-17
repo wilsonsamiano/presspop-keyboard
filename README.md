@@ -172,7 +172,8 @@ Every key, not just letters:
   Commons Attribution 3.0 Unported License
   (https://creativecommons.org/licenses/by/3.0/). SafePop keeps only
   pairs of words in its own dictionary, from books published since
-  1980, and stores each word's most likely next words.
+  1980, and stores up to 100 likely next words for each word
+  (assets/books_pairs.bin, built with tools/books_pairs_to_bin.py).
 - The names list that keeps people's and places' names out of the swipe
   export is built from the 1990 US Census name lists (public domain),
   checked against the SCOWL American English word list.

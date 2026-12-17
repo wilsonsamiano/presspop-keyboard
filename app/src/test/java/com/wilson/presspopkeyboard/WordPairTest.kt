@@ -20,6 +20,9 @@ class WordPairTest {
         val f = listOf("src/main/assets/ngram_model.txt", "app/src/main/assets/ngram_model.txt")
             .map { File(it) }.first { it.exists() }
         NgramModel.loadFrom(f.readLines().asSequence())
+        // These checks are about the dialogue pairs alone; clear any
+        // book pairs another test loaded into the shared model.
+        NgramModel.loadBooksFrom(emptySequence())
     }
 
     @Test

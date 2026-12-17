@@ -77,15 +77,18 @@ object NgramModel {
     // licenses under Creative Commons Attribution 3.0
     // (https://creativecommons.org/licenses/by/3.0/); credit is in the
     // README. Both words must be in SafePop's proper-English dictionary.
-    // Stored as app/src/main/assets/books_pairs.txt, one line per word:
-    // "word|next:p,next:p" with p in ten-thousandths.
+    // Dec 17, 2026: the full table, built from all 589 parts of the
+    // 2-gram data, keeps every pair that follows its word at least 3
+    // times more often than chance and at least once per 10,000 times,
+    // up to 100 next words per word (1.7 million pairs, against 12 per
+    // word before). Stored as app/src/main/assets/books_pairs.bin and
+    // held as a compact BookPairs table; see BookPairs.kt.
     @Volatile
-    private var books: Map<String, Map<String, Float>>? = null
-    @Volatile
-    private var booksTop: Map<String, List<String>>? = null
+    private var books: BookPairs? = null
 
     /** How much the book pairs count against the dialogue pairs (0..1). */
-    internal var BOOKS_WEIGHT = 0.3f
+    // Dec 17, 2026: 0.7 (was 0.3) now that the book table is complete.
+    internal var BOOKS_WEIGHT = 0.7f
 
     fun ensureLoaded(context: Context) {
         if (map != null || loadingStarted) return
@@ -97,13 +100,10 @@ object NgramModel {
                     BufferedReader(InputStreamReader(stream)).useLines { lines -> loadFrom(lines) }
                 }
                 try {
-                    appContext.assets.open("books_pairs.txt").use { stream ->
-                        BufferedReader(InputStreamReader(stream)).useLines { lines -> loadBooksFrom(lines) }
-                    }
+                    appContext.assets.open("books_pairs.bin").use { stream -> loadBooksBinary(stream) }
                 } catch (e: Exception) {
                     // Without the book pairs, the dialogue pairs carry on alone.
                     books = null
-                    booksTop = null
                 }
             } catch (e: Exception) {
                 // Leave the maps null: callers fall back to trigram / bigram.
@@ -162,27 +162,15 @@ object NgramModel {
         lastMixed = null
     }
 
-    /** Builds the book pair table from books_pairs.txt lines. */
+    /** Builds the book pair table from text lines (tests). */
     internal fun loadBooksFrom(lines: Sequence<String>) {
-        val m = HashMap<String, Map<String, Float>>(40_000)
-        val top = HashMap<String, List<String>>(40_000)
-        for (line in lines) {
-            val bar = line.indexOf('|')
-            if (bar <= 0 || line.startsWith("#")) continue
-            val prev = line.substring(0, bar)
-            val probs = LinkedHashMap<String, Float>()
-            for (item in line.substring(bar + 1).split(',')) {
-                val colon = item.indexOf(':')
-                if (colon <= 0) continue
-                val p = item.substring(colon + 1).toIntOrNull() ?: continue
-                probs[item.substring(0, colon)] = p / 10000f
-            }
-            if (probs.isEmpty()) continue
-            m[prev] = probs
-            top[prev] = probs.keys.toList() // already most likely first
-        }
-        books = m
-        booksTop = top
+        books = BookPairs.parse(lines)
+        lastMixed = null
+    }
+
+    /** Builds the book pair table from books_pairs.bin. */
+    internal fun loadBooksBinary(input: java.io.InputStream) {
+        books = BookPairs.read(input)
         lastMixed = null
     }
 
@@ -196,7 +184,7 @@ object NgramModel {
         val key = prev.lowercase()
         lastMixed?.let { if (it.first == key) return it.second }
         val d = pairs?.get(key)
-        val b = books?.get(key)
+        val b = books?.row(key)
         val out: Map<String, Float> = when {
             b == null || BOOKS_WEIGHT <= 0f -> d ?: emptyMap()
             d == null -> b
@@ -215,13 +203,12 @@ object NgramModel {
     /** P(next | prev) for one pair, without building the whole map. */
     fun pairProb(prev: String, next: String): Float {
         val key = prev.lowercase()
-        val d = pairs?.get(key)?.get(next)
-        val b = if (BOOKS_WEIGHT > 0f) books?.get(key)?.get(next) else null
-        return when {
-            b == null -> d ?: 0f
-            pairs?.get(key) == null -> b
-            else -> (1f - BOOKS_WEIGHT) * (d ?: 0f) + BOOKS_WEIGHT * b
-        }
+        val dRow = pairs?.get(key)
+        val d = dRow?.get(next)
+        val bk = books
+        if (bk == null || BOOKS_WEIGHT <= 0f || !bk.has(key)) return d ?: 0f
+        val b = bk.prob(key, next)
+        return if (dRow == null) b else (1f - BOOKS_WEIGHT) * (d ?: 0f) + BOOKS_WEIGHT * b
     }
 
     // Your own word pairs (Dec 2026, Wilson picked "learn my word
@@ -322,8 +309,8 @@ object NgramModel {
     /** The words that most often follow the last word in books, most
      * likely first (Dec 2026). Empty if none or not loaded. */
     fun nextWordsFromBooks(words: List<String>, keep: Int = 8): List<String> {
-        val m = booksTop ?: return emptyList()
+        val m = books ?: return emptyList()
         if (words.isEmpty()) return emptyList()
-        return m[words.last()]?.take(keep) ?: emptyList()
+        return m.top(words.last(), keep)
     }
 }
