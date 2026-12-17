@@ -167,6 +167,9 @@ class KeyboardView @JvmOverloads constructor(
     // the general pair model mixed with your own pairs; null falls
     // back to the general model alone.
     var pairProbFor: ((String) -> Map<String, Float>)? = null
+    // Learn from fixes (Dec 17, 2026): word -> bonus for a swipe, from
+    // the shapes the user fixed before and their own kept swipes.
+    var swipeMemoryFor: ((SwipeSample) -> Map<String, Float>)? = null
 
     // Key size (Dec 2026, Wilson: "micro size best used for swipe"):
     // 1 is the normal 52dp rows; the micro floating keyboard sets it
@@ -1099,7 +1102,10 @@ class KeyboardView @JvmOverloads constructor(
             ranks = Dictionary.swipeRanks(),
             // Dec 15, 2026: how well each word follows the word before.
             nextProb = if (prev.isNotEmpty() && Dictionary.languageCode == "en")
-                pairProbFor?.invoke(prev) ?: NgramModel.nextProb(prev) else emptyMap()
+                pairProbFor?.invoke(prev) ?: NgramModel.nextProb(prev) else emptyMap(),
+            memory = lastSwipeSample?.let { sample ->
+                try { swipeMemoryFor?.invoke(sample) } catch (e: Exception) { null }
+            } ?: emptyMap()
         )
         val best = results.firstOrNull() ?: return null
         lastSwipeResults = results.take(10)

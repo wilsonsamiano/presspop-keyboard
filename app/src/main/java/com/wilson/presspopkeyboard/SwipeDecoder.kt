@@ -2,6 +2,7 @@ package com.wilson.presspopkeyboard
 
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -53,7 +54,11 @@ object SwipeDecoder {
         /** Total cost (lower is better). */
         val score: Float,
         /** Root-mean-square letter distance, in key units. */
-        val letterError: Float
+        val letterError: Float,
+        /** Cost without the word-before bonuses (pair and sentence context). */
+        val base: Float = score,
+        /** Frequency rank used in the cost; -1 if unknown. */
+        val rank: Int = -1
     )
 
     // Tuned on simulated swipes (see SwipeAccuracyTest). Distances are
@@ -72,6 +77,13 @@ object SwipeDecoder {
     internal var UNIGRAM_NORM = 8.1f
     private const val PERSONAL_RANK = 150
     private const val MAX_LETTER_ERROR = 1.6f // above this the swipe matches nothing
+    internal var VULGAR_COST = 6f
+    // A long swipe carries much more shape evidence than a short one,
+    // so word frequency counts for less there (Dec 17, 2026, Wilson:
+    // "parentheses" came out as a shorter, more common word).
+    internal var LONG_LM_START = 12f   // path length, in keys
+    internal var LONG_LM_K = 0.08f     // per key beyond the start
+    internal var LONG_LM_BY_WORD = 0f  // 1 = scale by the word's path, 0 = by the swipe
 
     // ---- word index: (first letter, last letter) -> word indices ----
     private var indexedFor: List<String>? = null
@@ -124,7 +136,8 @@ object SwipeDecoder {
         context: Map<String, Int> = emptyMap(),
         maxResults: Int = 5,
         ranks: IntArray? = null,
-        nextProb: Map<String, Float> = emptyMap()
+        nextProb: Map<String, Float> = emptyMap(),
+        memory: Map<String, Float> = emptyMap()
     ): List<Result> {
         if (points.size < 2 || keys.size < 2 || keyW <= 0f || keyH <= 0f) return emptyList()
         // Key units: one key = 1 across, one row = 1 down.
@@ -174,14 +187,24 @@ object SwipeDecoder {
             cost += PROP_WEIGHT * (ps / SAMPLES) / (2f * SIGMA_PROP * SIGMA_PROP)
             val lr = ln((tLen + 0.5f) / (gLen + 0.5f))
             cost += lr * lr / (2f * SIGMA_LEN * SIGMA_LEN)
-            cost += LM_WEIGHT * ln(effRank + 30f)
+            val lenForLm = if (LONG_LM_BY_WORD > 0f) tLen else gLen
+            val lmW = LM_WEIGHT / (1f + LONG_LM_K * max(0f, lenForLm - LONG_LM_START))
+            cost += lmW * ln(effRank + 30f)
+            // Dec 17, 2026: a vulgar word only wins a swipe by a wide
+            // margin, unless the user taught it.
+            if (low !in personalLower && Dictionary.isVulgar(low)) cost += VULGAR_COST
+            // Learn from fixes (Dec 17, 2026): a word this swipe's shape
+            // was fixed to before. Shape evidence, so it is part of base.
+            val mem = memory[low]
+            if (mem != null && mem > 0f) cost -= mem
+            val base = cost
             // Word-pair model, as in TapDecoder: P(word | previous word)
             // mixed with the rank estimate, as a bonus on the rank cost.
             val pb = nextProb[low]
-            if (pb != null && pb > 0f) cost -= LM_WEIGHT * ln(1f + PAIR_WEIGHT * pb * (effRank + 30f) * UNIGRAM_NORM)
+            if (pb != null && pb > 0f) cost -= lmW * NgramModel.pairBonus(PAIR_WEIGHT * pb * (effRank + 30f) * UNIGRAM_NORM)
             val ctx = context[low]
             if (ctx != null) cost -= if (ctx < 3) 2.2f else 1.4f
-            insert(best, Result(display, cost, letterErr), maxResults)
+            insert(best, Result(display, cost, letterErr, base, effRank), maxResults)
         }
 
         // Personal words first so their stored casing wins; a learned
@@ -199,6 +222,13 @@ object SwipeDecoder {
         for (s in starts) for (e in ends) {
             val list = idx[endsKey(s, e)] ?: continue
             for (i in list) consider(words[i], lower[i], rankAt(i))
+        }
+        // A word this shape was fixed to is always scored, even when the
+        // swipe landed or lifted a key away from its ends.
+        for (low in memory.keys) {
+            val i = positions[low]
+            if (i != null) consider(words[i], lower[i], rankAt(i))
+            else consider(low, low, PERSONAL_RANK)
         }
         return best
     }
@@ -231,13 +261,60 @@ object SwipeDecoder {
             val low = r.word.lowercase()
             val pf = followProb(low)
             var cost = r.score
-            if (pf > 0f) cost -= LM_WEIGHT * ln(1f + FOLLOW_WEIGHT * pf * (followRank + 30f) * UNIGRAM_NORM)
+            if (pf > 0f) cost -= LM_WEIGHT * NgramModel.pairBonus(FOLLOW_WEIGHT * pf * (followRank + 30f) * UNIGRAM_NORM)
             if (low == c) committedCost = minOf(committedCost, cost)
             if (cost < bestCost) { bestCost = cost; bestWord = r.word }
         }
         if (bestWord == null || committedCost == Float.MAX_VALUE) return null
         if (bestWord.lowercase() == c) return null
         return if (committedCost - bestCost >= NEXT_MARGIN) bestWord else null
+    }
+
+    /**
+     * Two swiped words in a row, checked as a pair (Dec 17, 2026, Wilson:
+     * "for now" came out "fit note"). Once the second word is in, every
+     * pairing of the first swipe's best words [prev] with the second's
+     * [cur] is scored: the first word's own cost, the second word's cost
+     * without its word-before bonus, and how well the second follows the
+     * first ([pairProb], P(second | first)). When the best pair changes
+     * the FIRST word and beats the words as committed by [NEXT_MARGIN],
+     * returns the pair to swap in; otherwise null. A pair that keeps the
+     * first word is left to the normal swipe choice, which also used the
+     * sentence before it.
+     */
+    fun recheckPair(
+        prev: List<Result>,
+        prevCommitted: String,
+        cur: List<Result>,
+        curCommitted: String,
+        pairProb: (String, String) -> Float
+    ): Pair<String, String>? {
+        if (prev.size < 2 || cur.isEmpty()) return null
+        val pc = prevCommitted.lowercase()
+        val cc = curCommitted.lowercase()
+        fun curCost(a: String, b: Result): Float {
+            if (b.rank < 0) return b.score
+            val p = pairProb(a, b.word.lowercase())
+            var c = b.base
+            if (p > 0f) c -= LM_WEIGHT * NgramModel.pairBonus(PAIR_WEIGHT * p * (b.rank + 30f) * UNIGRAM_NORM)
+            return c
+        }
+        var committedCost = Float.MAX_VALUE
+        var bestCost = Float.MAX_VALUE
+        var best: Pair<String, String>? = null
+        for (a in prev) {
+            val al = a.word.lowercase()
+            for (b in cur) {
+                val bl = b.word.lowercase()
+                val cost = a.score + curCost(al, b)
+                if (al == pc && bl == cc) committedCost = minOf(committedCost, cost)
+                if (cost < bestCost) { bestCost = cost; best = a.word to b.word }
+            }
+        }
+        val b = best ?: return null
+        if (committedCost == Float.MAX_VALUE) return null
+        if (b.first.lowercase() == pc) return null
+        return if (committedCost - bestCost >= NEXT_MARGIN) b else null
     }
 
     private fun insert(list: ArrayList<Result>, r: Result, cap: Int) {

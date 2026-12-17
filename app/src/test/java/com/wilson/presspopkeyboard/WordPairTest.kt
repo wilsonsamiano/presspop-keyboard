@@ -51,12 +51,16 @@ class WordPairTest {
         // "i yell you": the pair i -> yell is learned at yell's Space,
         // before the earlier-word check, so it must not count for yell.
         val generic = NgramModel.nextProb("i")
-        val learned = mapOf("yell" to 1, "think" to 3)
+        val learned = mapOf("yell" to 2, "think" to 3)
         val check = NgramModel.blendPairs(generic, NgramModel.minusOne(learned, "yell"))
         val withSelfVote = NgramModel.blendPairs(generic, learned)
         assertTrue("self vote raised yell", (withSelfVote["yell"] ?: 0f) > (check["yell"] ?: 0f))
         val wP = 3f / (3f + NgramModel.PERSONAL_PAIR_K)
         assertEquals((1f - wP) * (generic["yell"] ?: 0f), check["yell"] ?: 0f, 1e-6f)
+        // A pair sent only once is left out until it is sent again (Dec 17).
+        assertEquals(generic, NgramModel.blendPairs(generic, mapOf("yell" to 1)))
+        assertTrue(NgramModel.blendPairs(generic, mapOf("yell" to 2))["yell"]!! > (generic["yell"] ?: 0f))
+        assertEquals(generic["yell"] ?: 0f, NgramModel.blendOne(generic["yell"] ?: 0f, 1, 1), 1e-6f)
         assertEquals(mapOf("think" to 2), NgramModel.minusOne(mapOf("think" to 3), "think"))
         assertEquals(mapOf("a" to 1), NgramModel.minusOne(mapOf("a" to 1, "b" to 1), "b"))
         assertEquals(mapOf("a" to 1), NgramModel.minusOne(mapOf("a" to 1), "zz"))

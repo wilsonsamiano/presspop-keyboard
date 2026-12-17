@@ -149,6 +149,31 @@ class PressPopIME : InputMethodService() {
     // and one that is deleted is not logged at all.
     private var pendingSwipeLog: Pair<KeyboardView.SwipeSample, String>? = null
 
+    // Learn from fixes (Dec 17, 2026, Wilson: "Build all 3"). A swipe
+    // shape or a run of tapped keys that the user fixed to another word
+    // is remembered for that word (see FixMemory.kt). Kept in two small
+    // private files; the settings app's recent misses screen writes them
+    // too, so they are read again when the files change.
+    private var swipeFixes = SwipeMemory()
+    private var tapFixes = TapMemory()
+    private var fixFilesStamp = -1L
+    // Swipes the user kept, from the private typing log (only while the
+    // log is on): a smaller bonus for this user's own way of swiping.
+    private var swipeHabits = SwipeMemory.habits()
+    private var habitsLoaded = false
+
+    // The last word this keyboard put in, with the text just before it,
+    // so that when the next word lands in the same spot (the first was
+    // deleted and swiped or typed again) it counts as a fix.
+    private class CommitRecord(
+        val word: String,
+        val prefixTail: String,
+        val swipe: KeyboardView.SwipeSample?,
+        val tappedKeys: String?,
+        val at: Long
+    )
+    private var lastCommit: CommitRecord? = null
+
     // Code 49 (Wilson, Nov 18, 2026): autocorrect mode, set in the
     // app. Dec 14, 2026: auto-replace is now the default, and it
     // replaces confident fixes only (see shouldAutoReplace).
@@ -451,6 +476,11 @@ class PressPopIME : InputMethodService() {
     // floats over the app; the handle on top drags it.
     private var floatingRoot: FrameLayout? = null
     private var floatingCard: LinearLayout? = null
+    // The size, number row and language the current input view was
+    // built with (ViewSettings). Dec 17, 2026 (Wilson: Floating and Micro
+    // stayed docked, and the number row stayed after he turned it off):
+    // onStartInputView builds the view again when any has changed.
+    private var builtViewKey: String? = null
     // Auto-capitalization for this field: on for plain text, off for
     // passwords, email addresses, URLs, numbers and phone fields.
     // Password-field safety, code 26 (Wilson: "Just make
@@ -536,6 +566,134 @@ class PressPopIME : InputMethodService() {
         if (taps == null || geo == null || kept.isNullOrEmpty() || !typingLogOn()) return
         val origin = TypingLog.origin(geo.keys.values.map { TypingLog.P(it.x, it.y) })
         writeTypingLog(TypingLog.tapLine(kept, taps.map { TypingLog.P(it.x, it.y) }, origin, geo.keyW, geo.keyH))
+    }
+
+    private fun learningAllowed(): Boolean {
+        if (isPasswordField()) return false
+        return !getSharedPreferences("presspop_settings", MODE_PRIVATE).getBoolean("incognito", false)
+    }
+
+    private fun reloadFixMemoryIfChanged() {
+        try {
+            val stamp = FixMemoryFiles.stamp(filesDir)
+            if (stamp != fixFilesStamp) {
+                fixFilesStamp = stamp
+                swipeFixes = FixMemoryFiles.loadSwipe(filesDir)
+                tapFixes = FixMemoryFiles.loadTap(filesDir)
+            }
+            val logOn = getSharedPreferences("presspop_settings", MODE_PRIVATE).getBoolean("typing_log", false)
+            if (!logOn) {
+                swipeHabits = SwipeMemory.habits(); habitsLoaded = false
+            } else if (!habitsLoaded) {
+                habitsLoaded = true
+                val lines = TypingLog.lines(filesDir)
+                val lang = Dictionary.languageCode
+                Thread {
+                    val h = SwipeMemory.habitsFromLog(lines, lang)
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { swipeHabits = h }
+                }.start()
+            }
+        } catch (e: Exception) {
+            // Learning from fixes is a bonus; typing works without it.
+        }
+    }
+
+    private fun saveFixMemory() {
+        val sw = swipeFixes.toString()
+        val tp = tapFixes.toString()
+        val dir = filesDir
+        Thread {
+            FixMemoryFiles.save(dir, FixMemoryFiles.SWIPE_FILE, sw)
+            FixMemoryFiles.save(dir, FixMemoryFiles.TAP_FILE, tp)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { fixFilesStamp = FixMemoryFiles.stamp(dir) }
+        }.start()
+    }
+
+    // The bonus each word gets from fixes and habits for this swipe.
+    private fun swipeMemoryBonuses(sample: KeyboardView.SwipeSample): Map<String, Float> {
+        if (!learningAllowed()) return emptyMap()
+        val path = SwipeMemory.toKeyUnits(sample.path, sample.origin, sample.keyW, sample.keyH)
+        val fixes = swipeFixes.bonuses(path)
+        val habits = swipeHabits.bonuses(path)
+        if (habits.isEmpty()) return fixes
+        val out = HashMap(habits)
+        for ((w, b) in fixes) out[w] = maxOf(b, out[w] ?: 0f)
+        return out
+    }
+
+    // Text just before the cursor, up to 40 characters.
+    private fun textBefore(ic: android.view.inputmethod.InputConnection?, extra: Int = 0): String = try {
+        ic?.getTextBeforeCursor(40 + extra, 0)?.toString() ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    /**
+     * Was the last word put in fixed? [before] is the text just before
+     * the new word [word]. A fix when the new word sits where the last
+     * one did, differs from it, and comes within two minutes.
+     */
+    private fun takeFix(before: String, word: String): CommitRecord? {
+        val rec = lastCommit ?: return null
+        lastCommit = null
+        if (word.equals(rec.word, ignoreCase = true)) return null
+        if (SystemClock.uptimeMillis() - rec.at > 120_000L) return null
+        val a = before.trimEnd()
+        val b = rec.prefixTail.trimEnd()
+        if (b.isEmpty()) { if (a.isNotEmpty()) return null } else if (!a.endsWith(b)) return null
+        return rec
+    }
+
+    // A fixed word: forget it as the word after the one before it (so a
+    // slip is not learned as a word pair), and teach the fix.
+    private fun learnFix(rec: CommitRecord, meant: String) {
+        val wrong = rec.word.lowercase().trim()
+        if (committedHistory.isNotEmpty() && committedHistory.last() == wrong) {
+            val prev = committedHistory.getOrNull(committedHistory.size - 2)
+            if (prev != null) personal.forgetPair(prev, wrong)
+            committedHistory.removeAt(committedHistory.size - 1)
+            lastCommittedWord = committedHistory.lastOrNull() ?: ""
+        }
+        if (!learningAllowed()) return
+        val w = meant.lowercase()
+        if (!TypingLog.isPlainWord(w)) return
+        var taught = false
+        var miss: RecentMisses.Miss? = null
+        val sw = rec.swipe
+        if (sw != null) {
+            val path = SwipeMemory.toKeyUnits(sw.path, sw.origin, sw.keyW, sw.keyH)
+            if (SwipeMemory.plausible(w, path) && swipeFixes.learn(w, path)) {
+                taught = true
+                miss = RecentMisses.Miss('s', wrong, w, emptyList(),
+                    TypingLog.normalize(sw.path, sw.origin, sw.keyW, sw.keyH, TypingLog.MAX_PATH_POINTS))
+            }
+        }
+        val keys = rec.tappedKeys
+        if (keys != null && tapFixes.learn(keys, w)) {
+            taught = true
+            miss = RecentMisses.Miss('t', wrong, w, emptyList(), keys)
+        }
+        if (taught) {
+            saveFixMemory()
+            if (!isSensitiveField() && miss != null) {
+                val m = miss
+                val dir = filesDir
+                Thread { RecentMisses.add(dir, m) }.start()
+            }
+        }
+    }
+
+    // A swipe whose runner-up was nearly as likely goes on the recent
+    // misses list, with its other choices, so it can be fixed there.
+    private fun noteLikelyMiss(word: String, results: List<SwipeDecoder.Result>, sample: KeyboardView.SwipeSample?) {
+        if (sample == null || !learningAllowed() || isSensitiveField()) return
+        if (!RecentMisses.likelyWrong(results)) return
+        val w = word.lowercase()
+        if (!TypingLog.isPlainWord(w)) return
+        val choices = results.map { it.word.lowercase() }.filter { it != w && TypingLog.isPlainWord(it) }.distinct().take(4)
+        val data = TypingLog.normalize(sample.path, sample.origin, sample.keyW, sample.keyH, TypingLog.MAX_PATH_POINTS)
+        val dir = filesDir
+        Thread { RecentMisses.add(dir, RecentMisses.Miss('s', w, null, choices, data)) }.start()
     }
 
     /** True (and the old model dropped) when the app cleared it since it was loaded. */
@@ -625,6 +783,7 @@ class PressPopIME : InputMethodService() {
         val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
         touchModel = TouchModel.fromString(settings.getString("touch_model", null))
         touchModelResetSeen = settings.getLong("touch_model_reset", 0L)
+        reloadFixMemoryIfChanged()
         theme = KeyboardTheme.resolve(this, settings)
         darkMode = theme.isDark
         ErrorReporter.install(this)
@@ -690,8 +849,10 @@ class PressPopIME : InputMethodService() {
     override fun onCreateInputView(): View {
         NgramModel.ensureLoaded(this)
         val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+        builtViewKey = ViewSettings.keyFrom(settings)
         keyboardView = KeyboardView(this)
         keyboardView.pairProbFor = { prev -> pairProbFor(prev) }
+        keyboardView.swipeMemoryFor = { sample -> swipeMemoryBonuses(sample) }
         refreshDarkMode()
         keyboardView.showNumberRow = settings.getBoolean("number_row", false)
         keyboardView.personalWords = personal.allPersonalWords()
@@ -1272,6 +1433,9 @@ class PressPopIME : InputMethodService() {
             if (!isPassword && lazySpaceMark() != null) {
                 ic?.commitText(" ", 1)
             }
+            // Learn from fixes: the text this word lands after.
+            val swipePrefix = if (isPassword) "" else textBefore(ic)
+            val fixed = if (isPassword) null else takeFix(swipePrefix, swipedWord)
             ic?.commitText(text, 1)
             // Code 37: if the swiped word has an
             // apostrophe twin ("well" -> "we'll"),
@@ -1309,8 +1473,13 @@ class PressPopIME : InputMethodService() {
             if (keyboardView.shiftOn && !keyboardView.shiftLock) {
                 keyboardView.shiftOn = false
             }
+            if (fixed != null) learnFix(fixed, swipedWord)
             recordCommittedWord(swipedWord)
             if (!isPasswordField()) learnWord(swipedWord)
+            lastCommit = if (isPassword) null else CommitRecord(
+                committedForm, swipePrefix, keyboardView.lastSwipeSample, null, SystemClock.uptimeMillis()
+            )
+            if (!isPassword) noteLikelyMiss(swipedWord, keyboardView.lastSwipeResults, keyboardView.lastSwipeSample)
             if (ic != null && !isPassword) {
                 if (earlierSwipe != null) fixEarlierSwipe(ic, earlierSwipe, committedForm, " ")
                 else if (earlierTap != null) fixEarlierWord(ic, earlierTap, committedForm, " ")
@@ -2104,7 +2273,8 @@ class PressPopIME : InputMethodService() {
             TapDecoder.decode(
                 taps, adjusted, geo.keyW, geo.keyH, words, lower,
                 Dictionary.swipeRanks(), personal.allPersonalWords(), context,
-                nextProb = if (prev != null) pairProbFor(prev) else emptyMap()
+                nextProb = if (prev != null) pairProbFor(prev) else emptyMap(),
+                memory = if (learningAllowed()) tapFixes.bonuses(String(CharArray(taps.size) { taps[it].ch.lowercaseChar() })) else emptyMap()
             )
         } catch (e: Exception) {
             null
@@ -2519,7 +2689,19 @@ class PressPopIME : InputMethodService() {
             fixEarlierSwipe(ic, earlierSwipe, word)
         }
         if (word.isNotEmpty()) {
+            // Learn from fixes: this word sits where the last one was.
+            val kept = committedWordThisSpace ?: (fieldWordBeforeCursor() ?: word)
+            val keptPrefix = textBefore(ic, kept.length).let {
+                if (it.endsWith(kept)) it.dropLast(kept.length) else it
+            }.takeLast(40)
+            val fixed = takeFix(keptPrefix, kept)
+            if (fixed != null) learnFix(fixed, kept)
             recordCommittedWord(committedWordThisSpace ?: word)
+            // The keys pressed, when every letter of the kept word was tapped.
+            val keys = if (spaceTaps != null && spaceTaps.size == kept.length &&
+                fieldWordBeforeCursor()?.equals(word, ignoreCase = true) != false
+            ) String(CharArray(spaceTaps.size) { spaceTaps[it].ch.lowercaseChar() }) else null
+            lastCommit = CommitRecord(kept, keptPrefix, null, keys, SystemClock.uptimeMillis())
             learnTouches(spaceTaps, spaceGeo, committedWordThisSpace ?: word)
             flushSwipeLog()
             logTappedWord(spaceTaps, spaceGeo, committedWordThisSpace ?: word)
@@ -3017,7 +3199,14 @@ class PressPopIME : InputMethodService() {
             // Code 48: the swapped-out word must not stay as the
             // "previous word", or the swap would be learned as a
             // pair ("the" -> "they") and show up as a prediction.
-            if (committedHistory.isNotEmpty() &&
+            // Dec 17, 2026: and the pair it formed with the word before
+            // is forgotten, and the swipe's shape is taught to the word
+            // chosen (learn from fixes).
+            val altRec = lastCommit
+            if (altRec != null && altRec.word == swipeAlt.second) {
+                learnFix(altRec, swipeAlt.first)
+                lastCommit = CommitRecord(swipeAlt.first, altRec.prefixTail, altRec.swipe, null, altRec.at)
+            } else if (committedHistory.isNotEmpty() &&
                 committedHistory.last() == swipeAlt.second.lowercase().trim()
             ) {
                 committedHistory.removeAt(committedHistory.size - 1)
@@ -3390,6 +3579,7 @@ class PressPopIME : InputMethodService() {
         lastSwipeAlternative = null
         lastSpaceWord = null
         lastSwipedWord = null
+        lastCommit = null
         lastSpaceTap = 0L
         if (keyboardView.typedWord.isNotEmpty()) keyboardView.setTypedWord("")
         refreshSuggestions("")
@@ -3444,6 +3634,7 @@ class PressPopIME : InputMethodService() {
     ) {
         super.onStartInputView(info, restarting)
         checkTouchModelReset()
+        reloadFixMemoryIfChanged()
         if (gifMode) closeGifPanel()
         // Auto-capitalization only for plain text fields.
         val inputType = info?.inputType ?: InputType.TYPE_CLASS_TEXT
@@ -3473,6 +3664,10 @@ class PressPopIME : InputMethodService() {
             keyboardView.typedWord.isNotEmpty()
         ) return
         if (::keyboardView.isInitialized) {
+            val saved = ViewSettings.keyFrom(getSharedPreferences("presspop_settings", MODE_PRIVATE))
+            if (ViewSettings.needsRebuild(builtViewKey, saved)) {
+                setInputView(onCreateInputView())
+            }
             clearAutofillRow()
             keyboardView.suppressDebug = isPasswordField()
             // Code 50: predictive touch, from the app setting (on by
@@ -3513,6 +3708,7 @@ class PressPopIME : InputMethodService() {
             lastCorrected = null
             lastSpaceWord = null
             lastSwipedWord = null
+            lastCommit = null
             refreshDarkMode()
             refreshSuggestions("")
             // Capitalize the first letter of a fresh/empty field, or

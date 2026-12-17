@@ -153,7 +153,8 @@ object TapDecoder {
         maxAlternatives: Int = 3,
         nextProb: Map<String, Float> = emptyMap(),
         followProb: ((String) -> Float)? = null,
-        followRank: Int = 0
+        followRank: Int = 0,
+        memory: Map<String, Float> = emptyMap()
     ): Result? {
         val m = taps.size
         if (m == 0 || keyW <= 0f || keyH <= 0f) return null
@@ -202,16 +203,20 @@ object TapDecoder {
             // exactly their old cost.
             val pb = nextProb[low]
             if (pb != null && pb > 0f) {
-                c -= LM_WEIGHT * ln(1f + PAIR_WEIGHT * pb * (r.toFloat() + LM_OFFSET) * UNIGRAM_NORM)
+                c -= LM_WEIGHT * NgramModel.pairBonus(PAIR_WEIGHT * pb * (r.toFloat() + LM_OFFSET) * UNIGRAM_NORM)
             }
             if (followProb != null) {
                 val pf = followProb(low)
                 if (pf > 0f) {
-                    c -= LM_WEIGHT * ln(1f + FOLLOW_WEIGHT * pf * (followRank.toFloat() + LM_OFFSET) * UNIGRAM_NORM)
+                    c -= LM_WEIGHT * NgramModel.pairBonus(FOLLOW_WEIGHT * pf * (followRank.toFloat() + LM_OFFSET) * UNIGRAM_NORM)
                 }
             }
             val ctx = context[low]
             if (ctx != null) c -= if (ctx < 3) CONTEXT_TOP_BONUS else CONTEXT_BONUS
+            // Learn from fixes (Dec 17, 2026): these same keys were fixed
+            // to this word before.
+            val mem = memory[low]
+            if (mem != null && mem > 0f) c -= mem
             return c
         }
 
@@ -264,6 +269,13 @@ object TapDecoder {
             val rankIdx = lower.indexOf(low)
             val rank = if (rankIdx >= 0) (ranks?.getOrNull(rankIdx) ?: rankIdx) else PERSONAL_RANK
             consider(display, low, letters, rank, true)
+        }
+        // A fixed-to word that is in neither list (a name retyped by hand).
+        for (low in memory.keys) {
+            if (low in personalLower || lower.indexOf(low) >= 0) continue
+            val letters = low.filter { it in 'a'..'z' }
+            if (letters.isEmpty() || kotlin.math.abs(letters.length - m) > 2) continue
+            consider(low, low, letters, PERSONAL_RANK, true)
         }
         // Lengths nearest the typed length first, so the bound tightens early.
         for (dl in intArrayOf(0, -1, 1, -2, 2)) {

@@ -220,9 +220,34 @@ object NgramModel {
     // share is n / (n + PERSONAL_PAIR_K).
     internal var PERSONAL_PAIR_K = 4f
 
+    /**
+     * Dec 17, 2026 (Wilson's v54 test, "for" swiped as "fit" twice): one
+     * pair sent once counted at full strength, so a single wrong word
+     * the keyboard put in taught it to put that word in again. A pair
+     * of your own now counts only once you have sent it this many times.
+     */
+    internal var PERSONAL_PAIR_MIN = 2
+
+    /** Your own pair counts below [PERSONAL_PAIR_MIN] left out. */
+    fun trustedCounts(counts: Map<String, Int>): Map<String, Int> =
+        if (counts.values.all { it >= PERSONAL_PAIR_MIN }) counts else counts.filterValues { it >= PERSONAL_PAIR_MIN }
+
+    /**
+     * The most a word pair may lower a word's cost, in the same units as
+     * the rank cost (Dec 17, 2026). A safety ceiling only: measured with
+     * on-device pair learning, ceilings of 2.5 and 3.5 cost accuracy
+     * (book pairs need room), while 5, 8 and none scored the same. What
+     * stops a slip turning into a habit is PERSONAL_PAIR_MIN (one pair
+     * seen once counts for nothing) and forgetting the pair a fixed
+     * word made.
+     */
+    internal var PAIR_BONUS_CAP = 8f
+    fun pairBonus(x: Float): Float = minOf(PAIR_BONUS_CAP, kotlin.math.ln(1f + x))
+
     /** General pair probabilities [generic] mixed with your own pair
      * counts [personal] after the same word (0..1 each). */
-    fun blendPairs(generic: Map<String, Float>, personal: Map<String, Int>): Map<String, Float> {
+    fun blendPairs(generic: Map<String, Float>, personalAll: Map<String, Int>): Map<String, Float> {
+        val personal = trustedCounts(personalAll)
         if (personal.isEmpty()) return generic
         val n = personal.values.sum().toFloat()
         if (n <= 0f) return generic
@@ -249,6 +274,7 @@ object NgramModel {
      * own [count] of that pair out of [total] pairs after prev. */
     fun blendOne(generic: Float, count: Int, total: Int): Float {
         if (total <= 0) return generic
+        if (count in 1 until PERSONAL_PAIR_MIN) return blendOne(generic, 0, total - count)
         val wP = total / (total + PERSONAL_PAIR_K)
         return (1f - wP) * generic + wP * count / total
     }

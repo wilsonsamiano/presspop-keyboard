@@ -216,7 +216,7 @@ class MainActivity : AppCompatActivity() {
             val on = !settings.getBoolean("number_row", false)
             settings.edit().putBoolean("number_row", on).apply()
             refreshNumberRowLabel()
-            Toast.makeText(this, "Switch keyboards away and back to apply it.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "It applies the next time the keyboard opens.", Toast.LENGTH_SHORT).show()
         }
         val oneHandedButton = findViewById<Button>(R.id.oneHandedButton)
         fun refreshOneHandedLabel() {
@@ -246,7 +246,7 @@ class MainActivity : AppCompatActivity() {
             }
             settings.edit().putString("one_handed", next).apply()
             refreshAllLabels()
-            Toast.makeText(this, "Switch keyboards away and back to apply it.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "It applies the next time the keyboard opens.", Toast.LENGTH_SHORT).show()
         }
 
         // Tenor API key for GIF / sticker search. Free key from the
@@ -277,7 +277,7 @@ class MainActivity : AppCompatActivity() {
         fun setLanguage(code: String, name: String) {
             Dictionary.languageCode = code
             settings.edit().putString("language_code", code).apply()
-            Toast.makeText(this, "Language: $name. Switch keyboards away and back to apply it.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Language: $name. It applies the next time the keyboard opens.", Toast.LENGTH_LONG).show()
         }
         findViewById<Button>(R.id.langEnButton).setOnClickListener { setLanguage("en", "English") }
         findViewById<Button>(R.id.langTlButton).setOnClickListener { setLanguage("tl", "Tagalog") }
@@ -691,7 +691,8 @@ class MainActivity : AppCompatActivity() {
                         "learned word (including progress toward " +
                         "learning a word), every learned " +
                         "next-word pair, what SafePop learned about " +
-                        "where you tap, and the private typing log. " +
+                        "where you tap and from your fixes, the recent " +
+                        "misses list, and the private typing log. " +
                         "It cannot be undone. Back up My Words first " +
                         "if you want to keep them."
                 )
@@ -706,8 +707,13 @@ class MainActivity : AppCompatActivity() {
                         .putLong("touch_model_reset", System.currentTimeMillis())
                         .apply()
                     TypingLog.clear(filesDir)
+                    // Dec 17, 2026: what was learned from fixes, and the
+                    // recent misses list. The keyboard reloads on change.
+                    FixMemoryFiles.clear(filesDir)
+                    RecentMisses.clear(filesDir)
                     // Shared exports in the cache go too.
                     java.io.File(cacheDir, "safepop-swipe-data.txt").delete()
+                    java.io.File(cacheDir, "safepop-typing-log.txt").delete()
                     refreshWords()
                     refreshAllLabels()
                     Toast.makeText(
@@ -889,6 +895,157 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
         findViewById<Button>(R.id.exportSwipeButton).setOnClickListener { exportSwipeData() }
+        findViewById<Button>(R.id.exportTypingLogButton).setOnClickListener { exportTypingLog() }
+        val misses = findViewById<Button>(R.id.recentMissesButton)
+        fun refreshMisses() {
+            val n = RecentMisses.list(filesDir).count { it.meant == null }
+            misses.text = if (n > 0) "Recent misses ($n to check)" else "Recent misses"
+        }
+        refreshMisses()
+        labelRefreshers.add { refreshMisses() }
+        misses.setOnClickListener { showRecentMisses { refreshMisses() } }
+    }
+
+    // Recent misses (Dec 17, 2026, Wilson: "Build all 3"). Each word that
+    // came out wrong, or may have, with the keyboard's other guesses;
+    // tapping the word meant teaches the keyboard that swipe or those
+    // keys. The keyboard reads the change the next time it opens.
+    private fun showRecentMisses(onChange: () -> Unit) {
+        val items = RecentMisses.list(filesDir)
+        if (items.isEmpty()) {
+            Toast.makeText(this, "No misses yet. Words you fix, and close calls, show up here.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val labels = items.map { m ->
+            val how = if (m.kind == 's') "swiped" else "typed"
+            if (m.meant != null) "${m.shown} → ${m.meant}  (fixed, $how)"
+            else "${m.shown}  ($how, tap to fix)"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Recent misses")
+            .setItems(labels) { _, i -> pickMeantWord(i, items[i], onChange) }
+            .setNegativeButton("Close", null)
+            .setNeutralButton("Clear all") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Clear recent misses?")
+                    .setMessage("This empties the list. What SafePop already learned from your fixes stays; Clear all personal data in My Words removes that too.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Clear") { _, _ ->
+                        RecentMisses.clear(filesDir)
+                        onChange()
+                        Toast.makeText(this, "Recent misses cleared.", Toast.LENGTH_SHORT).show()
+                    }
+                    .show()
+            }
+            .show()
+    }
+
+    private fun pickMeantWord(index: Int, m: RecentMisses.Miss, onChange: () -> Unit) {
+        val choices = (listOfNotNull(m.meant) + m.choices).distinct().filter { it != m.shown }
+        val options = (choices + "Another word…" + "${m.shown} was right").toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("You swiped or typed \"${m.shown}\". Which word did you mean?")
+            .setItems(options) { _, which ->
+                when {
+                    which < choices.size -> teachMiss(index, m, choices[which], onChange)
+                    which == choices.size -> {
+                        val input = EditText(this)
+                        input.hint = "The word you meant"
+                        AlertDialog.Builder(this)
+                            .setTitle("Which word did you mean?")
+                            .setView(input)
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Teach") { _, _ ->
+                                teachMiss(index, m, input.text.toString().trim(), onChange)
+                            }
+                            .show()
+                    }
+                    else -> {
+                        RecentMisses.resolve(filesDir, index, m.shown)
+                        onChange()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun teachMiss(index: Int, m: RecentMisses.Miss, meant: String, onChange: () -> Unit) {
+        val swipe = FixMemoryFiles.loadSwipe(filesDir)
+        val tap = FixMemoryFiles.loadTap(filesDir)
+        if (!RecentMisses.teach(m, meant, swipe, tap)) {
+            Toast.makeText(
+                this,
+                "\"$meant\" doesn't fit that swipe or those keys, so SafePop didn't learn it.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        FixMemoryFiles.save(filesDir, FixMemoryFiles.SWIPE_FILE, swipe.toString())
+        FixMemoryFiles.save(filesDir, FixMemoryFiles.TAP_FILE, tap.toString())
+        RecentMisses.resolve(filesDir, index, meant)
+        onChange()
+        Toast.makeText(this, "Learned. That ${if (m.kind == 's') "swipe" else "typing"} now leans toward \"${meant.lowercase()}\".", Toast.LENGTH_SHORT).show()
+    }
+
+    // Export typing log (Dec 17, 2026, Wilson: "Can number two report back
+    // to us and help improve our keyboard?"). One file of tapped and swiped
+    // words and fixed misses, dictionary words only and shuffled, shared
+    // from the Android share sheet. Nothing is sent on its own.
+    private fun exportTypingLog() {
+        val skip = exportSkipNames()
+        val mine = personal.allPersonalWords().map { it.lowercase() }.toSet()
+        val english = Dictionary.WORDS.map { it.lowercase() }.toHashSet()
+        val shareable: (String) -> Boolean = { w ->
+            val lw = w.lowercase()
+            lw in english && Dictionary.specialCasing(lw) == null && lw !in skip && lw !in mine
+        }
+        val lines = TypingLog.lines(filesDir).filter { l ->
+            val p = l.split('\t')
+            p.firstOrNull() == "t" || p.getOrNull(3) == "en"
+        }
+        val fixes = RecentMisses.exportLines(RecentMisses.list(filesDir), shareable)
+        val rows = TypingLog.tuningExport(lines, fixes, shareable)
+        if (rows.isEmpty()) {
+            val msg = if (!getSharedPreferences("presspop_settings", MODE_PRIVATE).getBoolean("typing_log", false)) {
+                "Nothing to export yet. Turn on the private typing log, type for a while, then try again."
+            } else {
+                "Nothing to export yet. Type and swipe some words first, then try again."
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            return
+        }
+        val taps = rows.count { it.startsWith("t\t") }
+        val swipes = rows.count { it.startsWith("s\t") }
+        val fixed = rows.count { it.startsWith("f\t") }
+        AlertDialog.Builder(this)
+            .setTitle("Export typing log")
+            .setMessage(
+                "$taps typed words, $swipes swiped words and $fixed fixed misses, shuffled. " +
+                    "Each has only the word and where your taps or swipe landed. Dictionary words only: " +
+                    "no names, numbers, passwords, sentences, word order, times or device IDs.\n\n" +
+                    "Share opens the Android share sheet; you choose where it goes."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Share") { _, _ ->
+                try {
+                    val file = java.io.File(cacheDir, "safepop-typing-log.txt")
+                    file.writeText(TypingLog.tuningExportText(rows))
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        this, "$packageName.fileprovider", file
+                    )
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "SafePop typing log")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "Share typing log"))
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Export failed. Try again.", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
     }
 
     private fun exportSkipNames(): Set<String> = try {

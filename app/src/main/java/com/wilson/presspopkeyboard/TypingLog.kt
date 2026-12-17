@@ -127,6 +127,44 @@ object TypingLog {
         return out.toMutableList().also { it.shuffle(rnd) }
     }
 
+    /**
+     * The typing-log export for tuning (Dec 17, 2026, Wilson: "Can number
+     * two report back to us and help improve our keyboard?"). Tapped and
+     * swiped words from the log plus the fixes from the recent misses
+     * list ([fixLines], from [RecentMisses.exportLines]), only for words
+     * that pass [isShareable] (the built-in dictionary, not personal
+     * words or names). Shuffled, so the file holds no sentences or word
+     * order. The user shares it from the share sheet; nothing is sent
+     * on its own.
+     */
+    fun tuningExport(lines: List<String>, fixLines: List<String>, isShareable: (String) -> Boolean,
+                     rnd: Random = Random.Default): List<String> {
+        val point = Regex("^-?[0-9.]+,-?[0-9.]+( -?[0-9.]+,-?[0-9.]+)*$")
+        val out = LinkedHashSet<String>()
+        for (l in lines) {
+            val p = l.split('\t')
+            when {
+                p.size == 3 && p[0] == "t" && isPlainWord(p[1]) && p[1].length >= 2 &&
+                    isShareable(p[1]) && p[2].matches(point) -> out.add(l)
+                p.size == 5 && p[0] == "s" && isPlainWord(p[1]) && p[1].length >= 2 &&
+                    isShareable(p[1]) && p[4].matches(point) -> out.add(l)
+            }
+        }
+        out.addAll(fixLines)
+        return out.toMutableList().also { it.shuffle(rnd) }
+    }
+
+    fun tuningExportText(rows: List<String>): String = buildString {
+        append("# SafePop typing log export, for tuning\n")
+        append("# t <tab> word <tab> where each letter was tapped\n")
+        append("# s <tab> word <tab> keyboard size <tab> language <tab> swipe path\n")
+        append("# f <tab> s|t <tab> word shown <tab> word meant <tab> swipe path or keys tapped\n")
+        append("# Points are in key units from the top-left letter key (1.0 = one key across\n")
+        append("# or one row down). Dictionary words only, shuffled. No names, numbers,\n")
+        append("# passwords, sentences, word order, times, app names or device IDs.\n")
+        for (r in rows) append(r).append('\n')
+    }
+
     /** The whole export file: a plain header, then one swipe a line. */
     fun exportText(rows: List<String>): String = buildString {
         append("# SafePop swipe data export\n")

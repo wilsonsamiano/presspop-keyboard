@@ -1015,9 +1015,27 @@ object Dictionary {
     fun neverAutoFix(typed: String, fix: String): Boolean {
         val w = typed.lowercase()
         if (w in NEVER_AUTOCORRECT) return true
+        // Space never turns a word into a vulgar one by itself.
+        if (isVulgar(fix) && !fix.equals(typed, ignoreCase = true)) return true
         ensureIndex()
         return looksLikeInflection(w, fix.lowercase())
     }
+    // Dec 17, 2026 (Wilson's v54 test: "docked" swiped as "dicks", and
+    // simulated swipes of "pretty" landing on a vulgar word): words a
+    // swipe or an autocorrect must not pick on its own. They stay in the
+    // dictionary, so typing one out letter by letter still works, and a
+    // word the user has taught the keyboard is left alone.
+    private val VULGAR = hashSetOf(
+        "fuck", "fucking", "fucked", "shit", "bitch", "bitches", "cunt",
+        "dick", "dicks", "cock", "cocks", "pussy", "pussies", "tits",
+        "boob", "boobs", "porn", "porno", "slut", "sluts", "whore", "whores",
+        "ass", "asses", "asshole", "bastard", "cum", "dildo", "horny",
+        "blowjob", "anal", "hooker", "nude", "nudes"
+    )
+
+    /** True for a vulgar word a swipe or autocorrect must not pick by itself. */
+    fun isVulgar(word: String): Boolean = word.lowercase() in VULGAR
+
     private fun looksLikeInflection(w: String, fix: String): Boolean {
         for (e in ENDINGS) {
             if (w.length - e.length < 3 || !w.endsWith(e)) continue

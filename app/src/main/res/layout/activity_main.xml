@@ -176,6 +176,61 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="32dp"
+        android:text="Teach SafePop your typing"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="When you delete a wrong word and swipe or type it again, or tap the other word in the strip, SafePop learns that swipe or those keys for the word you meant. Everything here stays on this device."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/recentMissesButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Recent misses" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Words that came out wrong, or may have. Tap the word you meant and SafePop learns it. Never lists anything from password fields or Incognito."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/typingLogButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Private typing log: Off (tap to turn on)" />
+    <TextView
+        android:id="@+id/typingLogText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Off unless you turn it on. Saves where your taps and swipes land and the word you kept, in a private file on this device only. While it is on, SafePop also learns your own way of swiping from it. Never saves passwords, email or web addresses, numbers, names, or anything typed in Incognito."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/exportTypingLogButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Export typing log" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Makes one file from the typing log and your fixed misses, to send for tuning SafePop to your typing. Dictionary words only, shuffled, so it holds no sentences. You see it first and share it yourself; nothing is sent on its own."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
         android:text="Typing"
         android:textSize="20sp"
         android:textStyle="bold" />
@@ -385,20 +440,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="While Incognito is on, typed words and word pairs are not learned, and clipboard history is not saved. Words you add by hand in My Words still work, and words already learned still show in suggestions."
-        android:layout_marginBottom="4dp"
-        android:textColor="?android:attr/textColorSecondary"
-        android:textSize="14sp" />
-    <Button
-        android:id="@+id/typingLogButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="Private typing log: Off (tap to turn on)" />
-    <TextView
-        android:id="@+id/typingLogText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Off unless you turn it on. Saves where your taps and swipes land and the word you kept, in a private file on this device only, so typing can be tuned to your hands. Never saves passwords, email or web addresses, numbers, names, or anything typed in Incognito."
         android:layout_marginBottom="4dp"
         android:textColor="?android:attr/textColorSecondary"
         android:textSize="14sp" />
