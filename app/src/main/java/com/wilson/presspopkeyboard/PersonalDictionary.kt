@@ -423,6 +423,32 @@ class PersonalDictionary(private val context: Context) {
     }
 
     /** Most-used next words after [prev], most-used first. */
+    /** How many times you have sent each word right after [prev]
+     * (Dec 2026, for the word-pair scoring in tap and swipe). */
+    fun learnedPairCounts(prev: String): Map<String, Int> {
+        val a = prev.lowercase()
+        synchronized(LOCK) {
+            val m = state().bigrams[a] ?: return emptyMap()
+            return HashMap(m)
+        }
+    }
+
+    /** Takes back one count of the pair [prev] -> [next], used when an
+     * automatic fix is undone so the pair it recorded is not learned. */
+    fun forgetPair(prev: String, next: String) {
+        val a = prev.lowercase()
+        val b = next.lowercase()
+        synchronized(LOCK) {
+            val s = state()
+            val m = s.bigrams[a] ?: return
+            val c = m[b] ?: return
+            if (c <= 1) m.remove(b) else m[b] = c - 1
+            if (m.isEmpty()) s.bigrams.remove(a)
+            s.dirtyBigrams = true
+            s.scheduleFlush()
+        }
+    }
+
     fun learnedNextWords(prev: String): List<String> {
         val a = prev.lowercase()
         synchronized(LOCK) {

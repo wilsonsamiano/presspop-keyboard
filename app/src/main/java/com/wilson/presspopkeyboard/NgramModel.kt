@@ -139,6 +139,29 @@ object NgramModel {
     fun nextProb(prev: String): Map<String, Float> =
         pairs?.get(prev.lowercase()) ?: emptyMap()
 
+    // Your own word pairs (Dec 2026, Wilson picked "learn my word
+    // pairs"): the pairs PersonalDictionary counts from what you
+    // actually send are mixed into the general pair model, so the tap
+    // and swipe checks favour the word you usually type after the
+    // word before it. The more often you have typed something after
+    // [prev], the more your own counts weigh: with n pairs seen, your
+    // share is n / (n + PERSONAL_PAIR_K).
+    internal var PERSONAL_PAIR_K = 4f
+
+    /** General pair probabilities [generic] mixed with your own pair
+     * counts [personal] after the same word (0..1 each). */
+    fun blendPairs(generic: Map<String, Float>, personal: Map<String, Int>): Map<String, Float> {
+        if (personal.isEmpty()) return generic
+        val n = personal.values.sum().toFloat()
+        if (n <= 0f) return generic
+        val wP = n / (n + PERSONAL_PAIR_K)
+        val wG = 1f - wP
+        val out = HashMap<String, Float>((generic.size + personal.size) * 2)
+        for ((w, p) in generic) out[w] = wG * p
+        for ((w, c) in personal) out[w] = (out[w] ?: 0f) + wP * c / n
+        return out
+    }
+
     private fun topLists(votes: HashMap<String, HashMap<String, Int>>): Map<String, List<String>> {
         val out = HashMap<String, List<String>>(votes.size * 2)
         for ((k, m) in votes) {

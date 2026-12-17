@@ -88,6 +88,10 @@ object TapDecoder {
     // a rank into a probability.
     internal var PAIR_WEIGHT = 0.25f
     internal var UNIGRAM_NORM = 7.4f
+    // The word AFTER (Dec 2026, whole-word fix from context): how well
+    // the next word follows each candidate, P(next | word), mixed the
+    // same way against how common the next word is on its own.
+    internal var FOLLOW_WEIGHT = 0.5f
 
     private var indexedFor: List<String>? = null
     private var lettersOf: Array<String> = emptyArray()
@@ -122,6 +126,10 @@ object TapDecoder {
      *        word, or null for list position.
      * @param personal the user's own words. @param context words the
      *        sentence predicts next -> rank in that prediction (0 = best).
+     * @param nextProb P(word | the word before), 0..1, for candidates.
+     * @param followProb P(the word after | candidate), 0..1, when the
+     *        word after is already typed (checking an earlier word);
+     *        [followRank] is that next word's frequency rank.
      */
     fun decode(
         taps: List<Tap>,
@@ -134,7 +142,9 @@ object TapDecoder {
         personal: Collection<String> = emptyList(),
         context: Map<String, Int> = emptyMap(),
         maxAlternatives: Int = 3,
-        nextProb: Map<String, Float> = emptyMap()
+        nextProb: Map<String, Float> = emptyMap(),
+        followProb: ((String) -> Float)? = null,
+        followRank: Int = 0
     ): Result? {
         val m = taps.size
         if (m == 0 || keyW <= 0f || keyH <= 0f) return null
@@ -184,6 +194,12 @@ object TapDecoder {
             val pb = nextProb[low]
             if (pb != null && pb > 0f) {
                 c -= LM_WEIGHT * ln(1f + PAIR_WEIGHT * pb * (r.toFloat() + LM_OFFSET) * UNIGRAM_NORM)
+            }
+            if (followProb != null) {
+                val pf = followProb(low)
+                if (pf > 0f) {
+                    c -= LM_WEIGHT * ln(1f + FOLLOW_WEIGHT * pf * (followRank.toFloat() + LM_OFFSET) * UNIGRAM_NORM)
+                }
             }
             val ctx = context[low]
             if (ctx != null) c -= if (ctx < 3) CONTEXT_TOP_BONUS else CONTEXT_BONUS

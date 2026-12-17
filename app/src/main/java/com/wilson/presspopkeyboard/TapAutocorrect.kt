@@ -19,6 +19,21 @@ object TapAutocorrect {
     internal var REAL_WORD_MARGIN = 5.0f
     internal var REAL_WORD_LEAD = 2.0f
 
+    // An EARLIER word, checked again once the word after it is typed
+    // (Dec 2026, Wilson picked "fix the whole word"). The word was
+    // already left alone once without the next word, so these bars are
+    // at least as high as the ones at Space. Tuned in ContextFixTest.
+    internal var NEXT_TYPO_MARGIN = 0.5f
+    internal var NEXT_REAL_WORD_MARGIN = 3.0f
+    internal var NEXT_REAL_WORD_LEAD = 1.0f
+
+    fun shouldReplaceWithNext(r: TapDecoder.Result): Boolean {
+        if (!r.changed) return false
+        if (Dictionary.neverAutoFix(r.typedLetters, r.word)) return false
+        return if (r.typedIsWord) r.margin >= NEXT_REAL_WORD_MARGIN && r.lead >= NEXT_REAL_WORD_LEAD
+        else r.margin >= NEXT_TYPO_MARGIN
+    }
+
     fun shouldReplace(r: TapDecoder.Result): Boolean {
         if (!r.changed) return false
         if (Dictionary.neverAutoFix(r.typedLetters, r.word)) return false
