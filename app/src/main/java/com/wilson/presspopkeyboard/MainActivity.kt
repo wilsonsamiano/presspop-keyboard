@@ -219,7 +219,8 @@ class MainActivity : AppCompatActivity() {
             oneHandedButton.text = when (mode) {
                 "left" -> "Keyboard width: Left-handed (tap for Right)"
                 "right" -> "Keyboard width: Right-handed (tap for Floating)"
-                "floating" -> "Keyboard width: Floating (tap for Full)"
+                "floating" -> "Keyboard width: Floating (tap for Micro)"
+                "micro" -> "Keyboard width: Micro floating, for swipe (tap for Full)"
                 else -> "Keyboard width: Full (tap for Left-handed)"
             }
         }
@@ -232,6 +233,9 @@ class MainActivity : AppCompatActivity() {
                 // you drag by its handle, over the app instead of
                 // pushing it up.
                 "right" -> "floating"
+                // Micro (Dec 2026, experimental): a small floating card
+                // meant mostly for swipe; tapping on it is harder.
+                "floating" -> "micro"
                 else -> "full"
             }
             settings.edit().putString("one_handed", next).apply()

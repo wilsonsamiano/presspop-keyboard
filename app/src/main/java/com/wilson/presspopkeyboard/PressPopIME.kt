@@ -74,6 +74,14 @@ import org.json.JSONObject
  * least 77 times becomes a personal word).
  */
 class PressPopIME : InputMethodService() {
+    companion object {
+        // Micro floating keyboard (Dec 2026, Wilson: "micro size best
+        // used for swipe"): rows at 60% of the normal 52dp, card at
+        // most 320dp wide, so letter keys are about 30dp square.
+        const val MICRO_KEY_SCALE = 0.6f
+        const val MICRO_MAX_WIDTH_DP = 320
+    }
+
 
     private lateinit var keyboardView: KeyboardView
     private lateinit var personal: PersonalDictionary
@@ -1273,7 +1281,8 @@ class PressPopIME : InputMethodService() {
         }
 
         val oneHanded = settings.getString("one_handed", "full") ?: "full"
-        if (oneHanded == "floating") return buildFloatingView(settings)
+        keyboardView.sizeScale = if (oneHanded == "micro") MICRO_KEY_SCALE else 1f
+        if (oneHanded == "floating" || oneHanded == "micro") return buildFloatingView(settings, oneHanded == "micro")
         floatingRoot = null
         floatingCard = null
 
@@ -1311,11 +1320,14 @@ class PressPopIME : InputMethodService() {
      * the tap and swipe checks work exactly as in full width: they all
      * use the view's own coordinates and key sizes.
      */
-    private fun buildFloatingView(settings: android.content.SharedPreferences): View {
+    private fun buildFloatingView(settings: android.content.SharedPreferences, micro: Boolean = false): View {
         val density = resources.displayMetrics.density
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        val cardW = minOf((screenW * 0.85).toInt(), (560 * density).toInt())
+        // Micro (Dec 2026, experimental, for swipe): about half the
+        // width, at most MICRO_MAX_WIDTH_DP, with shorter rows.
+        val cardW = if (micro) minOf((screenW * 0.5).toInt(), (MICRO_MAX_WIDTH_DP * density).toInt())
+            else minOf((screenW * 0.85).toInt(), (560 * density).toInt())
         val radius = 16 * density
 
         val handle = FrameLayout(this).apply {

@@ -156,6 +156,20 @@ class KeyboardView @JvmOverloads constructor(
     // back to the general model alone.
     var pairProbFor: ((String) -> Map<String, Float>)? = null
 
+    // Key size (Dec 2026, Wilson: "micro size best used for swipe"):
+    // 1 is the normal 52dp rows; the micro floating keyboard sets it
+    // lower for shorter rows, tighter gaps and smaller labels. The tap
+    // and swipe checks read the real key sizes, so they scale with
+    // it; what a tap types is still the nearest key, never resized.
+    var sizeScale: Float = 1f
+        set(value) {
+            field = value.coerceIn(0.5f, 1f)
+            requestLayout()
+            layoutKeys()
+            invalidate()
+        }
+    private fun labelDp(v: Float): Float = dp(v) * if (sizeScale < 1f) maxOf(0.72f, sizeScale + 0.1f) else 1f
+
     var palette: KeyboardPalette = KeyboardTheme.CLASSIC_LIGHT
         set(value) {
             field = value
@@ -803,7 +817,7 @@ class KeyboardView @JvmOverloads constructor(
         // keys themselves fill more of the keyboard and
         // the layout reads like LeanType/AOSP, not like
         // widely spaced iPhone-style keys.
-        gap = dp(4f)
+        gap = if (sizeScale < 1f) dp(3f) else dp(4f)
         // Fixed-height keyboard, Oct 29, 2026: the view used to
         // measure to its current row count, so switching Letters
         // (5 rows with the number row on) to 123 (4 rows) shrank the
@@ -826,7 +840,7 @@ class KeyboardView @JvmOverloads constructor(
         rowHeight = if (height > 0) {
             (height - debugOffset - gap * (rows.size + 1)) / rows.size
         } else {
-            dp(52f)
+            dp(52f) * sizeScale
         }
         val rects = mutableListOf<KeyRect>()
         // Bottom-anchor the rows: if this view is still at its old
@@ -873,7 +887,8 @@ class KeyboardView @JvmOverloads constructor(
         // layoutKeys. 5 is the most rows any mode uses (Letters with
         // the number row, and the number pad), so nothing ever grows
         // or shrinks when switching modes.
-        val h = (dp(52f) * 5 + dp(4f) * 6).roundToInt()
+        val h = if (sizeScale < 1f) (dp(52f) * sizeScale * 5 + dp(3f) * 6).roundToInt()
+            else (dp(52f) * 5 + dp(4f) * 6).roundToInt()
         setMeasuredDimension(w, h)
     }
 
@@ -1845,10 +1860,10 @@ class KeyboardView @JvmOverloads constructor(
                 // the letter keys (16dp vs 22dp), per Wilson's
                 // "smaller monochrome" ask — it should sit
                 // quietly on the bottom row, not shout.
-                key.action == KeyAction.MODE && key.mode == KeyboardMode.EMOJI -> dp(16f)
-                mode == KeyboardMode.EMOJI && key.action == KeyAction.CHAR -> dp(24f)
-                key.label.length > 2 -> dp(15f)
-                else -> dp(22f)
+                key.action == KeyAction.MODE && key.mode == KeyboardMode.EMOJI -> labelDp(16f)
+                mode == KeyboardMode.EMOJI && key.action == KeyAction.CHAR -> labelDp(24f)
+                key.label.length > 2 -> labelDp(15f)
+                else -> labelDp(22f)
             }
             // The return arrow (⏎) is a thin outline glyph, so in
             // regular weight it reads much lighter than the letters.
@@ -1904,7 +1919,7 @@ class KeyboardView @JvmOverloads constructor(
                 canvas.restore()
                 textPaint.alpha = 255
                 textPaint.color = primary
-                textPaint.textSize = dp(22f)
+                textPaint.textSize = labelDp(22f)
             } else {
                 canvas.drawText(key.label, faceRect.centerX(), y, textPaint)
             }
