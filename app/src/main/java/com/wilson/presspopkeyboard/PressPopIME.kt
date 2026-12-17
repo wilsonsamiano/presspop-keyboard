@@ -234,6 +234,23 @@ class PressPopIME : InputMethodService() {
         return NgramModel.blendPairs(NgramModel.nextProb(prev), personal.learnedPairCounts(prev))
     }
 
+    /**
+     * [pairProbFor] for the earlier-word fix. The pair ([prev] ->
+     * [typed]) was learned at [typed]'s own Space, just before this
+     * check, so one count of it is left out here: otherwise a slip
+     * would vote for itself, and a little more each time it happened.
+     */
+    private fun earlierPairProb(prev: String, typed: String): Map<String, Float> {
+        if (Dictionary.languageCode != "en" || prev.isEmpty()) return emptyMap()
+        val p = prev.lowercase()
+        val t = typed.lowercase()
+        val n = committedHistory.size
+        val counts = personal.learnedPairCounts(p)
+        val justLearned = n >= 2 && committedHistory[n - 1] == t && committedHistory[n - 2] == p
+        return NgramModel.blendPairs(NgramModel.nextProb(p),
+            if (justLearned) NgramModel.minusOne(counts, t) else counts)
+    }
+
     /** How likely [next] is right after each candidate word. */
     private fun followProbFor(next: String): (String) -> Float {
         val n = next.lowercase()
@@ -2528,7 +2545,7 @@ class PressPopIME : InputMethodService() {
             val r = TapDecoder.decode(
                 e.taps, adjusted, geo.keyW, geo.keyH, words, lower,
                 Dictionary.swipeRanks(), personal.allPersonalWords(), context,
-                nextProb = if (prev != null) pairProbFor(prev) else emptyMap(),
+                nextProb = if (prev != null) earlierPairProb(prev, c1) else emptyMap(),
                 followProb = followProbFor(next),
                 followRank = Dictionary.rankOf(next.lowercase()) ?: 20000
             ) ?: return

@@ -247,6 +247,17 @@ object NgramModel {
         return out
     }
 
+    /** [counts] with one count of [word] taken back. The earlier-word
+     * fix uses it: the pair (word before -> the word being checked) is
+     * learned at that word's own Space, before the check, so without
+     * this the word would vote for itself (Dec 2026). */
+    fun minusOne(counts: Map<String, Int>, word: String): Map<String, Int> {
+        val c = counts[word] ?: return counts
+        val out = HashMap(counts)
+        if (c <= 1) out.remove(word) else out[word] = c - 1
+        return out
+    }
+
     /** One pair's mixed probability: [generic] P(next | prev) with your
      * own [count] of that pair out of [total] pairs after prev. */
     fun blendOne(generic: Float, count: Int, total: Int): Float {
