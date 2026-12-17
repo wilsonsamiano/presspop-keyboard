@@ -29,37 +29,23 @@ import android.graphics.Color
  * key popups, accent picker, clipboard and emoji panels use.
  * Stored as "keyboard_theme" in presspop_settings; "classic" if unset.
  */
-data class KeyboardPalette(
-    val id: String,
-    val label: String,
-    val isDark: Boolean,
-    val background: Int,
-    val keyTop: Int,
-    val keyBottom: Int,
-    val actionTop: Int,
-    val actionBottom: Int,
-    val pressedTop: Int,
-    val pressedBottom: Int,
-    val edge: Int,
-    val text: Int,
-    val hint: Int,
-    val accentTop: Int,
-    val accentBottom: Int,
-    val accentText: Int,
-    val strip: Int,
-    val panel: Int,
-    val popup: Int,
-    /** A 1dp outline around every key, or null for none (High Contrast only). */
-    val outline: Int?
-)
-
 object KeyboardTheme {
     private fun c(hex: String): Int = Color.parseColor(hex)
 
     const val PREF = "keyboard_theme"
     const val CLASSIC = "classic"
 
-    val ALL: List<KeyboardPalette> = listOf(
+    /** Material You (Dec 2026, from the Nov 25 floating-keyboard
+     * branch): colors from the wallpaper on Android 12+, light or dark
+     * with the Light / Dark / System setting like Classic. */
+    const val MATERIAL_YOU = "material_you"
+
+    /** The hand-made themes, then every stock Omarchy theme
+     * ("Omarchy: Tokyo Night" and so on, see OmarchyThemes), so the
+     * keyboard can match KeyboardPOP on an Omarchy laptop. */
+    val ALL: List<KeyboardPalette> by lazy { BUILT_IN + OmarchyThemes.palettes }
+
+    private val BUILT_IN: List<KeyboardPalette> = listOf(
         KeyboardPalette(
             id = "classic_light", label = "Classic Light", isDark = false,
             background = c("#A3ACB9"),
@@ -233,22 +219,84 @@ object KeyboardTheme {
     /** What the picker lists: Classic (follows Light/Dark/System) plus every fixed theme. */
     val CHOICES: List<Pair<String, String>> =
         listOf(CLASSIC to "Classic (follows Light / Dark / System)") +
+            listOf(MATERIAL_YOU to "Material You (wallpaper colors, follows Light / Dark / System)") +
             ALL.filter { !it.id.startsWith("classic_") }.map { it.id to it.label }
 
     fun currentId(settings: SharedPreferences): String =
         settings.getString(PREF, CLASSIC) ?: CLASSIC
 
     fun label(id: String): String =
-        if (id == CLASSIC) "Classic" else ALL.firstOrNull { it.id == id }?.label ?: "Classic"
+        if (id == CLASSIC) "Classic" else if (id == MATERIAL_YOU) "Material You" else ALL.firstOrNull { it.id == id }?.label ?: "Classic"
 
     /** The palette the keyboard should draw with right now. */
     fun resolve(context: Context, settings: SharedPreferences): KeyboardPalette {
         val id = currentId(settings)
+        if (id == MATERIAL_YOU) {
+            materialYou(context, ThemeMode.isDark(context, settings))?.let { return it }
+        }
         ALL.firstOrNull { it.id == id && !id.startsWith("classic_") }?.let { return it }
         return if (ThemeMode.isDark(context, settings)) CLASSIC_DARK else CLASSIC_LIGHT
     }
 
     /** The palette for a picker preview (Classic previews its dark version). */
-    fun previewPalette(id: String): KeyboardPalette =
-        ALL.firstOrNull { it.id == id } ?: CLASSIC_DARK
+    fun previewPalette(id: String, context: Context? = null): KeyboardPalette {
+        if (id == MATERIAL_YOU && context != null) materialYou(context, true)?.let { return it }
+        return ALL.firstOrNull { it.id == id } ?: CLASSIC_DARK
+    }
+
+    /**
+     * Material You: Android 12+ builds tonal palettes from the
+     * wallpaper; older versions have none, so null (Classic is used).
+     * Mapped as on the Nov 25 branch, then held to the contrast rules
+     * above by ThemeColors.readable(), because wallpaper colors are
+     * not known ahead of time.
+     */
+    fun materialYou(context: Context, dark: Boolean): KeyboardPalette? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return null
+        return try {
+            fun r(id: Int) = context.getColor(id)
+            fun mix(a: Int, b: Int, t: Float) = ThemeColors.mix(a, b, t)
+            val n1_10 = r(android.R.color.system_neutral1_10)
+            val n1_50 = r(android.R.color.system_neutral1_50)
+            val n1_800 = r(android.R.color.system_neutral1_800)
+            val n1_900 = r(android.R.color.system_neutral1_900)
+            val n1_1000 = r(android.R.color.system_neutral1_1000)
+            val n2_100 = r(android.R.color.system_neutral2_100)
+            val n2_200 = r(android.R.color.system_neutral2_200)
+            val n2_300 = r(android.R.color.system_neutral2_300)
+            val n2_500 = r(android.R.color.system_neutral2_500)
+            val n2_600 = r(android.R.color.system_neutral2_600)
+            val n2_700 = r(android.R.color.system_neutral2_700)
+            val n2_800 = r(android.R.color.system_neutral2_800)
+            val a1_200 = r(android.R.color.system_accent1_200)
+            val a1_300 = r(android.R.color.system_accent1_300)
+            val a1_400 = r(android.R.color.system_accent1_400)
+            val a1_600 = r(android.R.color.system_accent1_600)
+            val a1_900 = r(android.R.color.system_accent1_900)
+            val p = if (dark) KeyboardPalette(
+                id = MATERIAL_YOU, label = "Material You", isDark = true,
+                background = n1_900,
+                keyTop = n2_800, keyBottom = mix(n2_800, n1_900, 0.35f),
+                actionTop = n2_700, actionBottom = mix(n2_700, n1_900, 0.35f),
+                pressedTop = n2_600, pressedBottom = n2_700,
+                edge = n1_1000, text = n1_50, hint = n2_300,
+                accentTop = a1_200, accentBottom = a1_300, accentText = a1_900,
+                strip = n1_900, panel = n1_800, popup = n2_700,
+                outline = null
+            ) else KeyboardPalette(
+                id = MATERIAL_YOU, label = "Material You", isDark = false,
+                background = n2_100,
+                keyTop = n1_10, keyBottom = n1_50,
+                actionTop = n2_200, actionBottom = n2_300,
+                pressedTop = n2_200, pressedBottom = n2_300,
+                edge = n2_500, text = n1_900, hint = n2_600,
+                accentTop = a1_400, accentBottom = a1_600, accentText = Color.WHITE,
+                strip = n1_10, panel = n1_50, popup = n1_10,
+                outline = null
+            )
+            ThemeColors.readable(p)
+        } catch (e: Exception) {
+            null
+        }
+    }
 }

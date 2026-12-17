@@ -218,7 +218,8 @@ class MainActivity : AppCompatActivity() {
             val mode = settings.getString("one_handed", "full") ?: "full"
             oneHandedButton.text = when (mode) {
                 "left" -> "Keyboard width: Left-handed (tap for Right)"
-                "right" -> "Keyboard width: Right-handed (tap for Full)"
+                "right" -> "Keyboard width: Right-handed (tap for Floating)"
+                "floating" -> "Keyboard width: Floating (tap for Full)"
                 else -> "Keyboard width: Full (tap for Left-handed)"
             }
         }
@@ -227,6 +228,10 @@ class MainActivity : AppCompatActivity() {
             val next = when (settings.getString("one_handed", "full")) {
                 "full" -> "left"
                 "left" -> "right"
+                // Floating (Dec 2026, from the Nov 25 branch): a card
+                // you drag by its handle, over the app instead of
+                // pushing it up.
+                "right" -> "floating"
                 else -> "full"
             }
             settings.edit().putString("one_handed", next).apply()
@@ -481,7 +486,7 @@ class MainActivity : AppCompatActivity() {
             val choices = KeyboardTheme.CHOICES
             val currentId = KeyboardTheme.currentId(settings)
             val items = choices.map { (id, label) ->
-                val pal = KeyboardTheme.previewPalette(id)
+                val pal = KeyboardTheme.previewPalette(id, this)
                 val sb = SpannableStringBuilder()
                 for (swatch in listOf(pal.background, pal.keyTop, pal.actionTop, pal.accentTop)) {
                     val start = sb.length

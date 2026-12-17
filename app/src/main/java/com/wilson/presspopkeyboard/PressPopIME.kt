@@ -25,6 +25,9 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.MotionEvent
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.GridLayout
@@ -345,6 +348,12 @@ class PressPopIME : InputMethodService() {
     // Code 51: the keyboard color theme (KeyboardTheme). The strip,
     // popups and panels draw with it too, so they match the keys.
     private var theme: KeyboardPalette = KeyboardTheme.CLASSIC_LIGHT
+    // Floating keyboard ("one_handed" = "floating"): the input view is the
+    // full screen height, transparent, with the keyboard as a card inside
+    // it. Only the card takes touches and the app is not resized, so it
+    // floats over the app; the handle on top drags it.
+    private var floatingRoot: FrameLayout? = null
+    private var floatingCard: LinearLayout? = null
     // Auto-capitalization for this field: on for plain text, off for
     // passwords, email addresses, URLs, numbers and phone fields.
     // Password-field safety, code 26 (Wilson: "Just make
@@ -434,6 +443,12 @@ class PressPopIME : InputMethodService() {
             languageButton.setTextColor(
                 theme.text
             )
+        }
+        floatingCard?.let { card ->
+            (card.background as? GradientDrawable)?.apply {
+                setColor(theme.background)
+                setStroke((1 * resources.displayMetrics.density).toInt(), theme.edge)
+            }
         }
     }
 
@@ -1203,6 +1218,11 @@ class PressPopIME : InputMethodService() {
             }
         }
 
+        val oneHanded = settings.getString("one_handed", "full") ?: "full"
+        if (oneHanded == "floating") return buildFloatingView(settings)
+        floatingRoot = null
+        floatingCard = null
+
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(autofillRow)
@@ -1211,7 +1231,6 @@ class PressPopIME : InputMethodService() {
             addView(gifPanel)
             // One-handed mode: shrink the keyboard to 85% width,
             // pinned left or right. Full width is the default.
-            val oneHanded = settings.getString("one_handed", "full") ?: "full"
             if (oneHanded != "full") {
                 val screenW = resources.displayMetrics.widthPixels
                 keyboardView.layoutParams = LinearLayout.LayoutParams(
@@ -1223,6 +1242,147 @@ class PressPopIME : InputMethodService() {
             }
             addView(keyboardView)
         }
+    }
+
+    /**
+     * The floating keyboard: a rounded card (drag handle, strip, panels,
+     * keys) at a remembered spot inside a transparent, full-height input
+     * view. onComputeInsets lets touches outside the card through to the
+     * app and keeps the app from resizing. Width is 85% of the screen, at
+     * most 560dp, so it stays a card on a tablet.
+     *
+     * Ported Dec 2026 from the Nov 25 branch material-you-floating
+     * (Wilson: "Yes, add it"). The keys inside the card are the same
+     * KeyboardView, so tap points, key geometry, the touch model and
+     * the tap and swipe checks work exactly as in full width: they all
+     * use the view's own coordinates and key sizes.
+     */
+    private fun buildFloatingView(settings: android.content.SharedPreferences): View {
+        val density = resources.displayMetrics.density
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val cardW = minOf((screenW * 0.85).toInt(), (560 * density).toInt())
+        val radius = 16 * density
+
+        val handle = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (26 * density).toInt()
+            )
+            setBackgroundColor(theme.strip)
+            addView(View(this@PressPopIME).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 3 * density
+                    setColor(theme.hint)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    (44 * density).toInt(), (5 * density).toInt(), Gravity.CENTER
+                )
+            })
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = radius
+                setColor(theme.background)
+                setStroke((1 * density).toInt(), theme.edge)
+            }
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+            elevation = 8 * density
+            addView(autofillRow)
+            addView(handle)
+            addView(strip)
+            addView(clipboardPanel)
+            addView(gifPanel)
+            keyboardView.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            addView(keyboardView)
+            layoutParams = FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+
+        val root = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, screenH)
+            setBackgroundColor(Color.TRANSPARENT)
+            addView(card)
+        }
+        floatingRoot = root
+        floatingCard = card
+
+        // The part of the input view that is really on screen: the system
+        // can give the keyboard window less than the full screen height
+        // (navigation bar, landscape), and the card must stay inside it.
+        fun usableHeight(): Int {
+            val loc = IntArray(2)
+            root.getLocationInWindow(loc)
+            val windowH = root.rootView.height
+            return if (windowH > 0) minOf(root.height, windowH - loc[1]) else root.height
+        }
+
+        // Where the card goes, kept as fractions of the free space so it
+        // survives rotation: 0.5 / 1.0 is centered at the bottom.
+        fun place(fx: Float, fy: Float) {
+            val freeX = (root.width - card.width).coerceAtLeast(0)
+            val freeY = (usableHeight() - card.height - (16 * density).toInt()).coerceAtLeast(0)
+            val params = card.layoutParams as FrameLayout.LayoutParams
+            params.leftMargin = (freeX * fx.coerceIn(0f, 1f)).toInt()
+            params.topMargin = (freeY * fy.coerceIn(0f, 1f)).toInt()
+            card.layoutParams = params
+        }
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) {
+                root.post {
+                    place(
+                        settings.getFloat("float_x", 0.5f),
+                        settings.getFloat("float_y", 1f)
+                    )
+                }
+            }
+        }
+        card.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+            // The card's height changes with panels (clipboard, GIFs):
+            // keep it on screen.
+            if (b - t != ob - ot) root.post {
+                place(settings.getFloat("float_x", 0.5f), settings.getFloat("float_y", 1f))
+            }
+        }
+
+        var downX = 0f
+        var downY = 0f
+        var startLeft = 0
+        var startTop = 0
+        handle.setOnTouchListener { _, event ->
+            val params = card.layoutParams as FrameLayout.LayoutParams
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startLeft = params.leftMargin
+                    startTop = params.topMargin
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxLeft = (root.width - card.width).coerceAtLeast(0)
+                    val maxTop = (usableHeight() - card.height).coerceAtLeast(0)
+                    params.leftMargin = (startLeft + (event.rawX - downX)).toInt().coerceIn(0, maxLeft)
+                    params.topMargin = (startTop + (event.rawY - downY)).toInt().coerceIn(0, maxTop)
+                    card.layoutParams = params
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val freeX = (root.width - card.width).coerceAtLeast(1)
+                    val freeY = (usableHeight() - card.height - (16 * density).toInt()).coerceAtLeast(1)
+                    settings.edit()
+                        .putFloat("float_x", params.leftMargin.toFloat() / freeX)
+                        .putFloat("float_y", params.topMargin.toFloat() / freeY)
+                        .apply()
+                    true
+                }
+                else -> false
+            }
+        }
+        return root
     }
 
     private fun languageLabel(): String = when (Dictionary.languageCode) {
@@ -2680,6 +2840,25 @@ class PressPopIME : InputMethodService() {
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         if (isFullscreenMode) return
+        val root = floatingRoot
+        val card = floatingCard
+        if (root != null && card != null && root.isAttachedToWindow && root.height > 0) {
+            // Floating: the app keeps its full height (content and
+            // visible insets at the bottom of the input view), and only
+            // the card takes touches; everything around it reaches the app.
+            val rootLoc = IntArray(2)
+            root.getLocationInWindow(rootLoc)
+            val bottom = rootLoc[1] + root.height
+            outInsets.contentTopInsets = bottom
+            outInsets.visibleTopInsets = bottom
+            val cardLoc = IntArray(2)
+            card.getLocationInWindow(cardLoc)
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(
+                cardLoc[0], cardLoc[1], cardLoc[0] + card.width, cardLoc[1] + card.height
+            )
+            return
+        }
         val input = if (::keyboardView.isInitialized) {
             keyboardView.parent as? View
         } else null
