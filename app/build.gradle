@@ -160,8 +160,8 @@ android {
         // the full Google Books word-pair table, floating and micro
         // keyboard sizes, Material You and Omarchy themes, swipe-data
         // export, new-user setup and a settings cleanup.
-        versionCode = 54
-        versionName = "0.2.20"
+        versionCode = 55
+        versionName = "0.2.21"
     }
 
     signingConfigs {
