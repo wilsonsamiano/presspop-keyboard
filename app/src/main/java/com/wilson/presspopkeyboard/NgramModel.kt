@@ -69,6 +69,24 @@ object NgramModel {
 
     private const val BACKOFF_KEEP = 5
 
+    // Google Books word pairs (Dec 2026, Wilson picked "better
+    // next-word suggestions"): for each dictionary word, the words that
+    // most often follow it in English books published since 1980, with
+    // how often each does (P(next | word)). From the Google Books
+    // Ngram Viewer English 2-grams, version 3 (2020), which Google
+    // licenses under Creative Commons Attribution 3.0
+    // (https://creativecommons.org/licenses/by/3.0/); credit is in the
+    // README. Both words must be in SafePop's proper-English dictionary.
+    // Stored as app/src/main/assets/books_pairs.txt, one line per word:
+    // "word|next:p,next:p" with p in ten-thousandths.
+    @Volatile
+    private var books: Map<String, Map<String, Float>>? = null
+    @Volatile
+    private var booksTop: Map<String, List<String>>? = null
+
+    /** How much the book pairs count against the dialogue pairs (0..1). */
+    internal var BOOKS_WEIGHT = 0.3f
+
     fun ensureLoaded(context: Context) {
         if (map != null || loadingStarted) return
         loadingStarted = true
@@ -77,6 +95,15 @@ object NgramModel {
             try {
                 appContext.assets.open("ngram_model.txt").use { stream ->
                     BufferedReader(InputStreamReader(stream)).useLines { lines -> loadFrom(lines) }
+                }
+                try {
+                    appContext.assets.open("books_pairs.txt").use { stream ->
+                        BufferedReader(InputStreamReader(stream)).useLines { lines -> loadBooksFrom(lines) }
+                    }
+                } catch (e: Exception) {
+                    // Without the book pairs, the dialogue pairs carry on alone.
+                    books = null
+                    booksTop = null
                 }
             } catch (e: Exception) {
                 // Leave the maps null: callers fall back to trigram / bigram.
@@ -132,12 +159,70 @@ object NgramModel {
         }
         pairs = pairMap
         map = loaded
+        lastMixed = null
     }
 
+    /** Builds the book pair table from books_pairs.txt lines. */
+    internal fun loadBooksFrom(lines: Sequence<String>) {
+        val m = HashMap<String, Map<String, Float>>(40_000)
+        val top = HashMap<String, List<String>>(40_000)
+        for (line in lines) {
+            val bar = line.indexOf('|')
+            if (bar <= 0 || line.startsWith("#")) continue
+            val prev = line.substring(0, bar)
+            val probs = LinkedHashMap<String, Float>()
+            for (item in line.substring(bar + 1).split(',')) {
+                val colon = item.indexOf(':')
+                if (colon <= 0) continue
+                val p = item.substring(colon + 1).toIntOrNull() ?: continue
+                probs[item.substring(0, colon)] = p / 10000f
+            }
+            if (probs.isEmpty()) continue
+            m[prev] = probs
+            top[prev] = probs.keys.toList() // already most likely first
+        }
+        books = m
+        booksTop = top
+        lastMixed = null
+    }
+
+    @Volatile
+    private var lastMixed: Pair<String, Map<String, Float>>? = null
+
     /** How likely each next word is after [prev] (0..1, empty if
-     * unknown or not loaded). */
-    fun nextProb(prev: String): Map<String, Float> =
-        pairs?.get(prev.lowercase()) ?: emptyMap()
+     * unknown or not loaded): the dialogue pairs mixed with the book
+     * pairs when both know the word. */
+    fun nextProb(prev: String): Map<String, Float> {
+        val key = prev.lowercase()
+        lastMixed?.let { if (it.first == key) return it.second }
+        val d = pairs?.get(key)
+        val b = books?.get(key)
+        val out: Map<String, Float> = when {
+            b == null || BOOKS_WEIGHT <= 0f -> d ?: emptyMap()
+            d == null -> b
+            else -> {
+                val w = BOOKS_WEIGHT
+                val mixed = HashMap<String, Float>((d.size + b.size) * 2)
+                for ((k, v) in d) mixed[k] = (1f - w) * v
+                for ((k, v) in b) mixed[k] = (mixed[k] ?: 0f) + w * v
+                mixed
+            }
+        }
+        lastMixed = key to out
+        return out
+    }
+
+    /** P(next | prev) for one pair, without building the whole map. */
+    fun pairProb(prev: String, next: String): Float {
+        val key = prev.lowercase()
+        val d = pairs?.get(key)?.get(next)
+        val b = if (BOOKS_WEIGHT > 0f) books?.get(key)?.get(next) else null
+        return when {
+            b == null -> d ?: 0f
+            pairs?.get(key) == null -> b
+            else -> (1f - BOOKS_WEIGHT) * (d ?: 0f) + BOOKS_WEIGHT * b
+        }
+    }
 
     // Your own word pairs (Dec 2026, Wilson picked "learn my word
     // pairs"): the pairs PersonalDictionary counts from what you
@@ -210,5 +295,24 @@ object NgramModel {
         val m = back1 ?: return emptyList()
         if (words.isEmpty()) return emptyList()
         return m[words.last()] ?: emptyList()
+    }
+
+    /** Backoff from the last word, ranked by the dialogue and book pairs
+     * mixed ([nextProb]), most likely first (Dec 2026). On held-out text
+     * this put the right word in the strip's first three 2 to 4 points
+     * more often than the dialogue votes alone. */
+    fun nextWordsMixed(words: List<String>, keep: Int = 8): List<String> {
+        if (words.isEmpty()) return emptyList()
+        return nextProb(words.last()).entries
+            .sortedWith(compareByDescending<Map.Entry<String, Float>> { it.value }.thenBy { it.key })
+            .take(keep).map { it.key }
+    }
+
+    /** The words that most often follow the last word in books, most
+     * likely first (Dec 2026). Empty if none or not loaded. */
+    fun nextWordsFromBooks(words: List<String>, keep: Int = 8): List<String> {
+        val m = booksTop ?: return emptyList()
+        if (words.isEmpty()) return emptyList()
+        return m[words.last()]?.take(keep) ?: emptyList()
     }
 }

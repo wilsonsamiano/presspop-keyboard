@@ -65,12 +65,14 @@ Every key, not just letters:
   stored on this device only, capped at 20 items, with a one-tap
   Clear in the panel. Clear it after pasting anything sensitive.
 - **Number row.** Toggle it in the app: a 1–0 row above the letters.
-- **One-handed and floating.** In the app, cycle Full → Left-handed →
-  Right-handed → Floating. One-handed shrinks the keyboard to 85% width
+- **One-handed, floating and micro.** In the app, cycle Full → Left-handed →
+  Right-handed → Floating → Micro. One-handed shrinks the keyboard to 85% width
   and pins it to that side. Floating turns it into a rounded card over
   the app (the app is not pushed up); drag it by the handle on top, and
-  it stays where you leave it. Switch keyboards away and back to apply
-  theme, number row, and width changes.
+  it stays where you leave it. Micro (experimental) is a much smaller
+  floating card made for swiping; swipe still works well on it, but
+  tapping is harder because the keys are small. Switch keyboards away
+  and back to apply theme, number row, and width changes.
 - **Material You and Omarchy colors.** Under Keyboard colors: Material
   You (Android 12+, colors from your wallpaper, light or dark with the
   Light / Dark / System setting) and every stock Omarchy theme (Tokyo
@@ -140,6 +142,41 @@ Every key, not just letters:
   share the stored reports via the system share sheet, to whoever
   you choose. "Clear stored error reports" deletes them.
 
+## Added in the Dec 2026 round
+
+- **Guided setup.** The app opens on five steps (turn SafePop on, make
+  it your keyboard, pick Docked / Floating / Micro, pick how typos are
+  fixed, try it), each with a check mark once it is done. Settings below
+  are grouped into Typing, Look and size, Voice typing, Languages,
+  Privacy and learning, GIFs, and About and updates.
+- **Fixing the word before.** When the next word makes an earlier typo
+  clear, SafePop fixes the earlier word too (Fix clear typos), or offers
+  the fix in the strip (Suggest only). Backspace right away undoes it.
+- **Your own word pairs.** The words you usually type together count in
+  the tap and swipe checks, so close calls go your way.
+- **Book word pairs.** Next-word suggestions and the tap and swipe
+  checks also use which words follow each other in English books.
+- **Private typing log (off by default).** Saves where your taps and
+  swipes land and the word you kept, on this device only. Never in
+  password, email, web address, number, phone, name or address fields,
+  or in Incognito. "Clear all personal data" deletes it.
+- **Export my swipe data.** A file of your swiped dictionary words and
+  their shapes, shuffled, with no names, numbers, sentences, word
+  order, times or device IDs. You see a preview and share it yourself;
+  nothing is sent on its own, and the app has no new permissions.
+
+### Credits for word data
+
+- Book word pairs come from the Google Books Ngram Viewer English
+  2-grams, version 3 (2020), by Google, licensed under the Creative
+  Commons Attribution 3.0 Unported License
+  (https://creativecommons.org/licenses/by/3.0/). SafePop keeps only
+  pairs of words in its own dictionary, from books published since
+  1980, and stores each word's most likely next words.
+- The names list that keeps people's and places' names out of the swipe
+  export is built from the 1990 US Census name lists (public domain),
+  checked against the SCOWL American English word list.
+
 ## What v5 does NOT do yet
 
 No handwriting input and no full second-language keyboard layout
@@ -148,10 +185,10 @@ dictionary). Those are later features, not v5 bugs.
 
 ## Install and enable (after you install the APK)
 
-1. Open the SafePop Keyboard app.
-2. Tap "Enable keyboard", then turn on SafePop Keyboard.
-3. Tap "Switch keyboard", then pick SafePop.
-4. Open any text field and type.
+1. Open the SafePop Keyboard app. The guided setup is at the top.
+2. Tap "Open keyboard settings", then turn on SafePop Keyboard.
+3. Tap "Choose SafePop", then pick SafePop.
+4. Pick a size and how typos are fixed, then try it in the box.
 
 ## Build (copy-paste steps for Grok Build)
 

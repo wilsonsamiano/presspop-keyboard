@@ -239,7 +239,7 @@ class PressPopIME : InputMethodService() {
         val n = next.lowercase()
         return { cand ->
             val (c, total) = personal.pairStats(cand, n)
-            NgramModel.blendOne(NgramModel.nextProb(cand)[n] ?: 0f, c, total)
+            NgramModel.blendOne(NgramModel.pairProb(cand, n), c, total)
         }
     }
 
@@ -382,7 +382,7 @@ class PressPopIME : InputMethodService() {
         }
         return (learned + real(NgramModel.nextWords(ctx)) + trigram +
             real(NgramModel.nextWordsFromTwo(ctx)) + (Dictionary.BIGRAMS[prev] ?: emptyList()) +
-            real(NgramModel.nextWordsFromOne(ctx)))
+            real(NgramModel.nextWordsMixed(ctx)) + real(NgramModel.nextWordsFromBooks(ctx)))
             .distinct().take(12)
     }
 
