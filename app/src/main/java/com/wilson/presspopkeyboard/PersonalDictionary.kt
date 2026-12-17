@@ -436,6 +436,7 @@ class PersonalDictionary(private val context: Context) {
     /** Takes back one count of the pair [prev] -> [next], used when an
      * automatic fix is undone so the pair it recorded is not learned. */
     fun forgetPair(prev: String, next: String) {
+        if (isIncognito()) return
         val a = prev.lowercase()
         val b = next.lowercase()
         synchronized(LOCK) {
@@ -446,6 +447,16 @@ class PersonalDictionary(private val context: Context) {
             if (m.isEmpty()) s.bigrams.remove(a)
             s.dirtyBigrams = true
             s.scheduleFlush()
+        }
+    }
+
+    /** (times [next] was sent after [prev], times anything was sent
+     * after [prev]), without copying the map: the tap check asks this
+     * for every candidate word. */
+    fun pairStats(prev: String, next: String): Pair<Int, Int> {
+        synchronized(LOCK) {
+            val m = state().bigrams[prev.lowercase()] ?: return 0 to 0
+            return (m[next.lowercase()] ?: 0) to m.values.sum()
         }
     }
 

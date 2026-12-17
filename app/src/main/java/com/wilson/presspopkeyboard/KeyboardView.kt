@@ -151,6 +151,11 @@ class KeyboardView @JvmOverloads constructor(
 
     // Code 51: the color theme every part of the view draws with
     // (see KeyboardTheme). Set by PressPopIME on every new field.
+    // Word pairs for the swipe check (Dec 2026): set by PressPopIME to
+    // the general pair model mixed with your own pairs; null falls
+    // back to the general model alone.
+    var pairProbFor: ((String) -> Map<String, Float>)? = null
+
     var palette: KeyboardPalette = KeyboardTheme.CLASSIC_LIGHT
         set(value) {
             field = value
@@ -1060,7 +1065,8 @@ class KeyboardView @JvmOverloads constructor(
             personal = personalWords, context = context,
             ranks = Dictionary.swipeRanks(),
             // Dec 15, 2026: how well each word follows the word before.
-            nextProb = if (prev.isNotEmpty() && Dictionary.languageCode == "en") NgramModel.nextProb(prev) else emptyMap()
+            nextProb = if (prev.isNotEmpty() && Dictionary.languageCode == "en")
+                pairProbFor?.invoke(prev) ?: NgramModel.nextProb(prev) else emptyMap()
         )
         val best = results.firstOrNull() ?: return null
         lastShapeScoreDp = (best.letterError * keyW / resources.displayMetrics.density).roundToInt()

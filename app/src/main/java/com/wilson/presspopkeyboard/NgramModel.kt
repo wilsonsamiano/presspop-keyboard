@@ -162,6 +162,14 @@ object NgramModel {
         return out
     }
 
+    /** One pair's mixed probability: [generic] P(next | prev) with your
+     * own [count] of that pair out of [total] pairs after prev. */
+    fun blendOne(generic: Float, count: Int, total: Int): Float {
+        if (total <= 0) return generic
+        val wP = total / (total + PERSONAL_PAIR_K)
+        return (1f - wP) * generic + wP * count / total
+    }
+
     private fun topLists(votes: HashMap<String, HashMap<String, Int>>): Map<String, List<String>> {
         val out = HashMap<String, List<String>>(votes.size * 2)
         for ((k, m) in votes) {

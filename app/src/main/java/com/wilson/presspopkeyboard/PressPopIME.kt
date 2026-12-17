@@ -173,6 +173,20 @@ class PressPopIME : InputMethodService() {
     // the left slot (the word as typed) dismisses it.
     private var pendingCorrection: Pair<String, String>? = null
 
+    // Whole-word fix from context (Dec 2026, Wilson picked "fix the
+    // whole word"): the last word Space left exactly as tapped, with
+    // where each letter was touched, kept until the NEXT Space so it
+    // can be checked again once the word after it is known ("I yell
+    // you" -> "I tell you"). Null when that word was changed, swiped,
+    // edited, personal, or not English.
+    private class SpaceWord(
+        val typed: String,
+        val taps: List<TapDecoder.Tap>,
+        val geo: KeyboardView.LetterGeometry,
+        val before: List<String>
+    )
+    private var lastSpaceWord: SpaceWord? = null
+
     // Last word committed in this session, for next-word
     // prediction (code 20). Updated whenever a word is
     // committed by tapping, swiping, Space, or a suggestion.
@@ -190,6 +204,45 @@ class PressPopIME : InputMethodService() {
         lastCommittedWord = w
         committedHistory.add(w)
         if (committedHistory.size > 4) committedHistory.removeAt(0)
+    }
+
+    // Your own word pairs (Dec 2026, Wilson picked "learn my word
+    // pairs"): the pairs recorded above are mixed into the general
+    // pair model for the tap and swipe checks, so the word you
+    // usually send after the word before it wins close calls.
+    // English only, like the rest of the pair model.
+    private fun pairProbFor(prev: String): Map<String, Float> {
+        if (Dictionary.languageCode != "en" || prev.isEmpty()) return emptyMap()
+        return NgramModel.blendPairs(NgramModel.nextProb(prev), personal.learnedPairCounts(prev))
+    }
+
+    /** How likely [next] is right after each candidate word. */
+    private fun followProbFor(next: String): (String) -> Float {
+        val n = next.lowercase()
+        return { cand ->
+            val (c, total) = personal.pairStats(cand, n)
+            NgramModel.blendOne(NgramModel.nextProb(cand)[n] ?: 0f, c, total)
+        }
+    }
+
+    /**
+     * An earlier word was swapped (an undo, or a whole-word fix):
+     * puts [new] in its place in the recent words and moves the word
+     * pairs it was part of, so a typo that was fixed (or a fix that
+     * was undone) is not learned as a pair.
+     */
+    private fun swapCommittedWord(old: String, new: String) {
+        val o = old.lowercase().trim()
+        val nw = new.lowercase().trim()
+        if (o.isEmpty() || nw.isEmpty() || o == nw) return
+        val from = (committedHistory.size - 3).coerceAtLeast(0)
+        val i = (committedHistory.size - 1 downTo from).firstOrNull { committedHistory[it] == o } ?: return
+        val prev = committedHistory.getOrNull(i - 1)
+        val next = committedHistory.getOrNull(i + 1)
+        if (prev != null) { personal.forgetPair(prev, o); personal.notePair(prev, nw) }
+        if (next != null) { personal.forgetPair(o, next); personal.notePair(nw, next) }
+        committedHistory[i] = nw
+        if (i == committedHistory.size - 1) lastCommittedWord = nw
     }
 
     // Previous word before the cursor, for next-word
@@ -528,6 +581,7 @@ class PressPopIME : InputMethodService() {
         NgramModel.ensureLoaded(this)
         val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
         keyboardView = KeyboardView(this)
+        keyboardView.pairProbFor = { prev -> pairProbFor(prev) }
         refreshDarkMode()
         keyboardView.showNumberRow = settings.getBoolean("number_row", false)
         keyboardView.personalWords = personal.allPersonalWords()
@@ -1910,7 +1964,7 @@ class PressPopIME : InputMethodService() {
             TapDecoder.decode(
                 taps, adjusted, geo.keyW, geo.keyH, words, lower,
                 Dictionary.swipeRanks(), personal.allPersonalWords(), context,
-                nextProb = if (prev != null) NgramModel.nextProb(prev) else emptyMap()
+                nextProb = if (prev != null) pairProbFor(prev) else emptyMap()
             )
         } catch (e: Exception) {
             null
@@ -1982,12 +2036,24 @@ class PressPopIME : InputMethodService() {
         }
         ic.deleteSurroundingText(corrected.second.length + 1, 0)
         ic.commitText(corrected.first + terminator, 1)
-        if (lastCorrectedLearns) personal.addManual(corrected.first)
+        // A whole-word fix holds two words ("yell you" -> "tell you");
+        // only the first was changed, so only it is learned.
+        if (lastCorrectedLearns) personal.addManual(corrected.first.substringBefore(' '))
+        undoCommittedSwap(corrected)
         keyboardView.personalWords = personal.allPersonalWords()
         lastCorrected = null
         keyboardView.setTypedWord("")
         refreshSuggestions("")
         return true
+    }
+
+    // After an undo, the recent words and pairs go back to what was
+    // typed (one word, or the first of a whole-word fix's two).
+    private fun undoCommittedSwap(corrected: Pair<String, String>) {
+        val a = corrected.second
+        val b = corrected.first
+        if (' ' in a && ' ' in b) swapCommittedWord(a.substringBefore(' '), b.substringBefore(' '))
+        else if (' ' !in a && ' ' !in b) swapCommittedWord(a, b)
     }
 
     private fun handleDelete() {
@@ -2078,6 +2144,11 @@ class PressPopIME : InputMethodService() {
         // word is cleared, to check it and to learn from what is kept.
         val spaceTaps = if (word.isNotEmpty() && !isPasswordField()) keyboardView.currentWordTaps() else null
         val spaceGeo = if (spaceTaps != null) keyboardView.letterGeometry() else null
+        // The word before this one, if Space left it as tapped: it is
+        // checked again below, now that this word is known.
+        val earlier = lastSpaceWord
+        lastSpaceWord = null
+        val wordsBefore = if (spaceTaps != null) contextWordsBeforeCurrent() else emptyList()
 
         // Code 26: in a password field, Space is just a
         // space. No contraction, rank casing, or
@@ -2288,14 +2359,96 @@ class PressPopIME : InputMethodService() {
         // else the typed word. Using a local here, not
         // lastCorrected, so a stale correction from an earlier
         // word cannot be recorded for this word.
+        // Whole-word fix from context: the word before this one, checked
+        // again with this word as its next word. Only when this word is
+        // a real word Space left alone, so the check leans on solid
+        // ground.
+        if (word.isNotEmpty() && earlier != null && committedWordThisSpace == null &&
+            pendingCorrection == null
+        ) {
+            fixEarlierWord(ic, earlier, word)
+        }
         if (word.isNotEmpty()) {
             recordCommittedWord(committedWordThisSpace ?: word)
             learnTouches(spaceTaps, spaceGeo, committedWordThisSpace ?: word)
+        }
+        // Keep this word for the same check at the next Space, if it
+        // went in exactly as tapped.
+        if (word.isNotEmpty() && committedWordThisSpace == null && spaceTaps != null &&
+            spaceGeo != null && spaceTaps.size == word.length &&
+            Dictionary.languageCode == "en" && fieldWordBeforeCursor()?.equals(word) != false &&
+            word.all { it.isLetter() && it.code < 128 } && !word.drop(1).any { it.isUpperCase() } &&
+            !personal.isPersonal(word)
+        ) {
+            lastSpaceWord = SpaceWord(word, spaceTaps, spaceGeo, wordsBefore)
         }
         ic.commitText(" ", 1)
         keyboardView.setTypedWord("")
         refreshSuggestions("")
         updateAutoShift()
+    }
+
+    /**
+     * Whole-word fix from context (Dec 2026, Wilson picked "fix the
+     * whole word"). [e] is the word before [next], left as tapped at
+     * its own Space. Once [next] is typed it can make a slip clear:
+     * "I yell you" -> "I tell you", "teh dog" -> "the dog". The earlier
+     * word's touches are scored again, now also by how well [next]
+     * follows each candidate; the bar to change it (TapAutocorrect.
+     * shouldReplaceWithNext) was set where, on test sentences, it
+     * fixed about a fifth of the remaining wrong words and changed no
+     * correct one. With autocorrect on, both words are swapped at
+     * once ("tell you") and Backspace or the left slot undoes it, as
+     * for any fix. With autocorrect off, the fix is only offered in
+     * the strip. Never on a personal word, inside a password or
+     * address field, or in other languages.
+     */
+    private fun fixEarlierWord(ic: android.view.inputmethod.InputConnection, e: SpaceWord, next: String) {
+        try {
+            if (!autocorrectAllowed() || Dictionary.languageCode != "en") return
+            if (!Dictionary.isWord(next) || personal.isPersonal(e.typed)) return
+            if (fieldWordBeforeCursor()?.equals(next) == false) return
+            val c1 = e.typed
+            val pair = "$c1 $next"
+            val before = ic.getTextBeforeCursor(pair.length + 64, 0)?.toString() ?: return
+            if (!before.endsWith(pair)) return
+            val head = before.dropLast(pair.length)
+            if (head.isNotEmpty() && (head.last().isLetterOrDigit() || head.last() == '\'')) return
+            if (c1[0].isUpperCase() && !isCapitalizeStart(head)) return
+            val geo = e.geo
+            val adjusted = touchModel.adjustedCenters(
+                geo.keys.mapValues { TouchModel.Pt(it.value.x, it.value.y) }, geo.keyW, geo.keyH
+            ).mapValues { TapDecoder.Pt(it.value.x, it.value.y) }
+            val context = HashMap<String, Int>()
+            for ((i, w) in predictedNext(e.before).withIndex()) context.putIfAbsent(w.lowercase(), i)
+            val prev = e.before.lastOrNull()
+            val (words, lower) = Dictionary.swipeCandidates()
+            val r = TapDecoder.decode(
+                e.taps, adjusted, geo.keyW, geo.keyH, words, lower,
+                Dictionary.swipeRanks(), personal.allPersonalWords(), context,
+                nextProb = if (prev != null) pairProbFor(prev) else emptyMap(),
+                followProb = followProbFor(next),
+                followRank = Dictionary.rankOf(next.lowercase()) ?: 20000
+            ) ?: return
+            if (!TapAutocorrect.shouldReplaceWithNext(r) || r.word.equals(c1, ignoreCase = true)) return
+            val fix = Dictionary.specialCasing(r.word.lowercase())
+                ?: if (c1[0].isUpperCase()) r.word.replaceFirstChar { it.uppercase() } else r.word
+            val fixedPair = "$fix $next"
+            if (autoReplaceOn()) {
+                showDebug("Context fix: '$c1' -> '$fix' (before '$next')")
+                ic.deleteSurroundingText(pair.length, 0)
+                ic.commitText(fixedPair, 1)
+                lastCorrected = pair to fixedPair
+                lastCorrectedLearns = true
+                swapCommittedWord(c1, fix)
+            } else {
+                showDebug("Context suggestion: '$c1' -> '$fix' (before '$next')")
+                pendingCorrection = pair to fixedPair
+            }
+            if (::strip.isInitialized) showSuggestionPopup(strip, fixedPair)
+        } catch (ex: Exception) {
+            // The fix is a bonus; the words stay as typed.
+        }
     }
 
     private fun commitCurrentWordForLearning() {
@@ -2626,7 +2779,8 @@ class PressPopIME : InputMethodService() {
             )
             ic.deleteSurroundingText(charsToDrop, 0)
             ic.commitText(restored + terminator, 1)
-            if (lastCorrectedLearns) personal.addManual(corrected.first)
+            if (lastCorrectedLearns) personal.addManual(corrected.first.substringBefore(' '))
+            undoCommittedSwap(corrected)
             keyboardView.personalWords = personal.allPersonalWords()
             lastCorrected = null
             keyboardView.setTypedWord("")
@@ -2688,7 +2842,7 @@ class PressPopIME : InputMethodService() {
                 // word": count it as several types so a name or
                 // slang word the keyboard keeps flagging is learned
                 // sooner than 77 plain types.
-                val keptWord = pending.first
+                val keptWord = pending.first.substringBefore(' ')
                 val keptCapMid = keptWord.firstOrNull()?.isUpperCase() == true &&
                     contextWordsBeforeCurrent().isNotEmpty() &&
                     Dictionary.specialCasing(keptWord.lowercase()) != keptWord
@@ -2711,7 +2865,16 @@ class PressPopIME : InputMethodService() {
                 val charsToDrop = pending.first.length + 1
                 ic.deleteSurroundingText(charsToDrop, 0)
                 ic.commitText(pending.second + terminator, 1)
-                recordCommittedWord(pending.second.substringAfterLast(' '))
+                // Dec 2026: the typed word was already recorded at
+                // Space, so swap it for the fix rather than adding the
+                // fix after it (which learned the pair "typo -> fix").
+                // A split ("inthe" -> "in the") still records its
+                // second word as before.
+                if (' ' in pending.second && ' ' !in pending.first) {
+                    recordCommittedWord(pending.second.substringAfterLast(' '))
+                } else {
+                    swapCommittedWord(pending.first.substringBefore(' '), pending.second.substringBefore(' '))
+                }
                 pendingCorrection = null
                 // Code 49: the applied fix can be undone too —
                 // the typed word shows in the left slot, and
@@ -3018,6 +3181,7 @@ class PressPopIME : InputMethodService() {
         pendingCorrection = null
         lastCorrected = null
         lastSwipeAlternative = null
+        lastSpaceWord = null
         lastSpaceTap = 0L
         if (keyboardView.typedWord.isNotEmpty()) keyboardView.setTypedWord("")
         refreshSuggestions("")
@@ -3137,6 +3301,7 @@ class PressPopIME : InputMethodService() {
             keyboardView.shiftLock = false
             keyboardView.setTypedWord("")
             lastCorrected = null
+            lastSpaceWord = null
             refreshDarkMode()
             refreshSuggestions("")
             // Capitalize the first letter of a fresh/empty field, or
