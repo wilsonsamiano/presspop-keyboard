@@ -44,6 +44,11 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var personal: PersonalDictionary
 
+    // Labels that more than one button changes (the setup steps share
+    // their settings with the sections below), refreshed together.
+    private val labelRefreshers = mutableListOf<() -> Unit>()
+    private fun refreshAllLabels() = labelRefreshers.forEach { it() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -225,6 +230,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         refreshOneHandedLabel()
+        labelRefreshers.add { refreshOneHandedLabel() }
         oneHandedButton.setOnClickListener {
             val next = when (settings.getString("one_handed", "full")) {
                 "full" -> "left"
@@ -239,7 +245,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "full"
             }
             settings.edit().putString("one_handed", next).apply()
-            refreshOneHandedLabel()
+            refreshAllLabels()
             Toast.makeText(this, "Switch keyboards away and back to apply it.", Toast.LENGTH_SHORT).show()
         }
 
@@ -462,11 +468,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         refreshAutocorrectLabel()
+        labelRefreshers.add { refreshAutocorrectLabel() }
         autocorrectButton.setOnClickListener {
             val prefs = getSharedPreferences("presspop_settings", MODE_PRIVATE)
             val on = !prefs.getBoolean("autocorrect_auto", true)
             prefs.edit().putBoolean("autocorrect_auto", on).apply()
-            refreshAutocorrectLabel()
+            refreshAllLabels()
             Toast.makeText(
                 this,
                 if (on) "Space will fix clear typos. Tap the typed word or Backspace to undo."
@@ -678,20 +685,33 @@ class MainActivity : AppCompatActivity() {
         // and settings are untouched.
         findViewById<Button>(R.id.clearAllWordsButton).setOnClickListener {
             AlertDialog.Builder(this)
-                .setTitle("Clear all personal words?")
+                .setTitle("Clear all personal data?")
                 .setMessage(
                     "This removes every manual word, every " +
                         "learned word (including progress toward " +
-                        "learning a word), and every learned " +
-                        "next-word pair. It cannot be undone — " +
-                        "export a backup first if you want to keep them."
+                        "learning a word), every learned " +
+                        "next-word pair, what SafePop learned about " +
+                        "where you tap, and the private typing log. " +
+                        "It cannot be undone. Back up My Words first " +
+                        "if you want to keep them."
                 )
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear all") { _, _ ->
                     personal.clearAllPersonal()
+                    // Dec 2026: the touch model and the typing log are
+                    // personal too. The keyboard drops its copy of the
+                    // touch model when it sees the new reset time.
+                    getSharedPreferences("presspop_settings", MODE_PRIVATE).edit()
+                        .remove("touch_model")
+                        .putLong("touch_model_reset", System.currentTimeMillis())
+                        .apply()
+                    TypingLog.clear(filesDir)
+                    // Shared exports in the cache go too.
+                    java.io.File(cacheDir, "safepop-swipe-data.txt").delete()
                     refreshWords()
+                    refreshAllLabels()
                     Toast.makeText(
-                        this, "All personal words cleared.",
+                        this, "All personal data cleared.",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -838,10 +858,198 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.importBackupButton).setOnClickListener {
             backupLauncher.launch("*/*")
         }
+        setUpGuidedSetup()
+        setUpTypingLog()
+    }
+
+    // Private typing log and "Export my swipe data" (Dec 2026, Wilson
+    // picked the typing log, then "Start with export"). The log is off
+    // until turned on; the export holds only swipe shapes and dictionary
+    // words, and leaves the device only when the user shares it from the
+    // Android share sheet. See TypingLog.
+    private fun setUpTypingLog() {
+        val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+        val button = findViewById<Button>(R.id.typingLogButton)
+        fun refresh() {
+            val on = settings.getBoolean("typing_log", false)
+            val (taps, swipes) = TypingLog.counts(TypingLog.lines(filesDir))
+            button.text = if (on) "Private typing log: On ($taps typed, $swipes swiped words) (tap to turn off)"
+                else "Private typing log: Off (tap to turn on)"
+        }
+        refresh()
+        labelRefreshers.add { refresh() }
+        button.setOnClickListener {
+            val on = !settings.getBoolean("typing_log", false)
+            settings.edit().putBoolean("typing_log", on).apply()
+            refresh()
+            Toast.makeText(
+                this,
+                if (on) "Typing log on. It stays on this device." else "Typing log off. What it saved stays until you clear it.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        findViewById<Button>(R.id.exportSwipeButton).setOnClickListener { exportSwipeData() }
+    }
+
+    private fun exportSkipNames(): Set<String> = try {
+        assets.open("export_skip_names.txt").bufferedReader().readLines()
+            .filter { it.isNotBlank() && !it.startsWith("#") }.map { it.trim() }.toSet()
+    } catch (e: Exception) {
+        emptySet()
+    }
+
+    private fun exportSwipeData() {
+        val lines = TypingLog.lines(filesDir)
+        val skip = exportSkipNames()
+        val mine = personal.allPersonalWords().map { it.lowercase() }.toSet()
+        // English only for now: the built-in proper-English list is the
+        // one the filter knows (Tagalog, Spanish and custom packs are left out).
+        val english = Dictionary.WORDS.map { it.lowercase() }.toHashSet()
+        val rows = TypingLog.swipeExport(lines.filter { it.split('\t').getOrNull(3) == "en" }, { w ->
+            w in english && Dictionary.specialCasing(w) == null && w !in skip && w !in mine
+        })
+        if (rows.isEmpty()) {
+            val msg = if (!getSharedPreferences("presspop_settings", MODE_PRIVATE).getBoolean("typing_log", false)) {
+                "Nothing to export yet. Turn on the private typing log, swipe for a while, then try again."
+            } else {
+                "Nothing to export yet. Swipe some words first, then try again."
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            return
+        }
+        val text = TypingLog.exportText(rows)
+        val preview = rows.take(5).joinToString("\n") { r ->
+            val p = r.split('\t')
+            "${p[0]} (${p[1]} size): ${p[3].split(' ').size} points"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Export my swipe data")
+            .setMessage(
+                "${rows.size} swiped words, shuffled, with only the swipe shape, the keyboard size and the word. " +
+                    "No names, numbers, sentences, word order, times or device IDs.\n\nFirst few:\n$preview\n\n" +
+                    "Share opens the Android share sheet; you choose where it goes."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Share") { _, _ ->
+                try {
+                    val file = java.io.File(cacheDir, "safepop-swipe-data.txt")
+                    file.writeText(text)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        this, "$packageName.fileprovider", file
+                    )
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "SafePop swipe data")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "Share swipe data"))
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Export failed. Try again.", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
+    }
+
+    // First-run setup (Dec 2026, Wilson: "a better onboarding when
+    // deploying the keyboard to a new user"). Shown at the top until the
+    // keyboard is turned on and chosen and the user taps Done; each step
+    // shows a check mark once it is done. Called from onCreate.
+    private fun setUpGuidedSetup() {
+        val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+        fun pickSize(mode: String, name: String) {
+            settings.edit().putString("one_handed", mode).apply()
+            settings.edit().putBoolean("setup_size_picked", true).apply()
+            refreshAllLabels()
+            refreshSetup()
+            Toast.makeText(this, "$name size chosen. It applies the next time the keyboard opens.", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<Button>(R.id.sizeDockedButton).setOnClickListener { pickSize("full", "Docked") }
+        findViewById<Button>(R.id.sizeFloatingButton).setOnClickListener { pickSize("floating", "Floating") }
+        findViewById<Button>(R.id.sizeMicroButton).setOnClickListener { pickSize("micro", "Micro") }
+
+        val setupAuto = findViewById<Button>(R.id.setupAutocorrectButton)
+        val setupAutoHelp = findViewById<TextView>(R.id.setupAutocorrectHelp)
+        fun refreshSetupAuto() {
+            val on = settings.getBoolean("autocorrect_auto", true)
+            setupAuto.text = if (on) "Autocorrect: Fix clear typos (tap for suggest only)"
+                else "Autocorrect: Suggest only (tap to fix clear typos)"
+            setupAutoHelp.text = if (on) {
+                "SafePop fixes a clear typo when you press Space. Backspace right away puts your word back."
+            } else {
+                "SafePop leaves your word as typed and shows the fix in the strip; tap it to use it."
+            }
+        }
+        refreshSetupAuto()
+        labelRefreshers.add { refreshSetupAuto() }
+        setupAuto.setOnClickListener {
+            settings.edit().putBoolean("autocorrect_auto", !settings.getBoolean("autocorrect_auto", true))
+                .putBoolean("setup_autocorrect_seen", true).apply()
+            refreshAllLabels()
+            refreshSetup()
+        }
+        findViewById<Button>(R.id.finishSetupButton).setOnClickListener {
+            if (!isKeyboardEnabled() || !isKeyboardChosen()) {
+                Toast.makeText(this, "Finish steps 1 and 2 first, so SafePop can be used.", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            settings.edit().putBoolean("setup_done", true).apply()
+            refreshSetup()
+        }
+        findViewById<Button>(R.id.showSetupButton).setOnClickListener {
+            settings.edit().putBoolean("setup_done", false).apply()
+            refreshSetup()
+        }
+        refreshSetup()
+    }
+
+    private fun isKeyboardEnabled(): Boolean = try {
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .enabledInputMethodList.any { it.packageName == packageName }
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun isKeyboardChosen(): Boolean = try {
+        Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            ?.startsWith("$packageName/") == true
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun refreshSetup() {
+        val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+        val enabled = isKeyboardEnabled()
+        val chosen = isKeyboardChosen()
+        val sizePicked = settings.getBoolean("setup_size_picked", false)
+        val autoSeen = settings.getBoolean("setup_autocorrect_seen", false)
+        fun mark(id: Int, done: Boolean, text: String) {
+            findViewById<TextView>(id)?.text = if (done) "✓ $text" else text
+        }
+        mark(R.id.setupStep1, enabled, "Step 1: Turn on SafePop")
+        mark(R.id.setupStep2, chosen, "Step 2: Make SafePop your keyboard")
+        mark(R.id.setupStep3, sizePicked, "Step 3: Pick a size")
+        mark(R.id.setupStep4, autoSeen, "Step 4: Choose how typos are fixed")
+        mark(R.id.setupStep5, false, "Step 5: Try it")
+        findViewById<Button>(R.id.enableButton)?.text =
+            if (enabled) "SafePop is turned on" else "Open keyboard settings"
+        findViewById<Button>(R.id.switchButton)?.text =
+            if (chosen) "SafePop is your keyboard (tap to change)" else "Choose SafePop"
+        val done = settings.getBoolean("setup_done", false) && enabled && chosen
+        findViewById<View>(R.id.setupCard)?.visibility = if (done) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.showSetupButton)?.visibility = if (done) View.VISIBLE else View.GONE
+    }
+
+    // The keyboard picker is a dialog over this screen, so coming back
+    // from it does not call onResume.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) refreshSetup()
     }
 
     override fun onResume() {
         super.onResume()
+        refreshSetup()
         // Code 45: the Install button has to be re-checked
         // every time we come back — a download can finish
         // while the app is open, or the user can return

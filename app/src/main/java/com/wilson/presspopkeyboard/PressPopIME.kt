@@ -17,6 +17,7 @@ import android.widget.PopupWindow
 import androidx.autofill.inline.UiVersions
 import androidx.autofill.inline.v1.InlineSuggestionUi
 import android.util.Size
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
 import android.widget.inline.InlinePresentationSpec
@@ -138,6 +139,15 @@ class PressPopIME : InputMethodService() {
     // text). Used only to weigh taps at Space, never to move keys.
     private var touchModel = TouchModel()
     private var touchModelDirty = 0
+    // "Clear all personal" in the app writes a time here; the touch
+    // model loaded before that time is dropped, not saved back.
+    private var touchModelResetSeen = 0L
+
+    // Private typing log (Dec 2026, off unless turned on in the app):
+    // a swiped word is held until the next word or the end of the field,
+    // so a swipe swapped for its runner-up is logged as the word kept,
+    // and one that is deleted is not logged at all.
+    private var pendingSwipeLog: Pair<KeyboardView.SwipeSample, String>? = null
 
     // Code 49 (Wilson, Nov 18, 2026): autocorrect mode, set in the
     // app. Dec 14, 2026: auto-replace is now the default, and it
@@ -447,6 +457,71 @@ class PressPopIME : InputMethodService() {
         }
     }
 
+    // Fields the private typing log never records (Dec 2026): password
+    // fields (as above), any field that is not plain text (numbers,
+    // phone, dates), email and web addresses, names, postal addresses,
+    // search filters, and fields that ask keyboards not to learn.
+    private fun isSensitiveField(): Boolean {
+        if (isPasswordField()) return true
+        val info = currentInputEditorInfo ?: return true
+        if (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) return true
+        val inputType = info.inputType
+        if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return true
+        return when (inputType and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_TEXT_VARIATION_PERSON_NAME,
+            InputType.TYPE_TEXT_VARIATION_PHONETIC,
+            InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_FILTER -> true
+            else -> false
+        }
+    }
+
+    private fun typingLogOn(): Boolean {
+        val prefs = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+        if (!prefs.getBoolean("typing_log", false)) return false
+        if (prefs.getBoolean("incognito", false)) return false
+        return !isSensitiveField()
+    }
+
+    private fun writeTypingLog(line: String?) {
+        if (line == null) return
+        try {
+            TypingLog.append(filesDir, line)
+        } catch (e: Exception) {
+            // The log is a bonus; a failed write is simply skipped.
+        }
+    }
+
+    private fun flushSwipeLog() {
+        val p = pendingSwipeLog ?: return
+        pendingSwipeLog = null
+        val (sample, word) = p
+        val size = getSharedPreferences("presspop_settings", MODE_PRIVATE)
+            .getString("one_handed", "full") ?: "full"
+        writeTypingLog(
+            TypingLog.swipeLine(word, sample.path, sample.origin, sample.keyW, sample.keyH, size, Dictionary.languageCode)
+        )
+    }
+
+    private fun logTappedWord(taps: List<TapDecoder.Tap>?, geo: KeyboardView.LetterGeometry?, kept: String?) {
+        if (taps == null || geo == null || kept.isNullOrEmpty() || !typingLogOn()) return
+        val origin = TypingLog.origin(geo.keys.values.map { TypingLog.P(it.x, it.y) })
+        writeTypingLog(TypingLog.tapLine(kept, taps.map { TypingLog.P(it.x, it.y) }, origin, geo.keyW, geo.keyH))
+    }
+
+    /** True (and the old model dropped) when the app cleared it since it was loaded. */
+    private fun checkTouchModelReset(): Boolean {
+        val stamp = getSharedPreferences("presspop_settings", MODE_PRIVATE).getLong("touch_model_reset", 0L)
+        if (stamp <= touchModelResetSeen) return false
+        touchModelResetSeen = stamp
+        touchModel = TouchModel()
+        touchModelDirty = 0
+        return true
+    }
+
     // Standalone "I", code 26 2nd commit (Wilson, on 25:
     // "I wish the i automatically capitalizes though").
     // Gboard capitalizes the pronoun "I" anywhere, not
@@ -523,6 +598,7 @@ class PressPopIME : InputMethodService() {
         clipboard = ClipboardHistory(this)
         val settings = getSharedPreferences("presspop_settings", MODE_PRIVATE)
         touchModel = TouchModel.fromString(settings.getString("touch_model", null))
+        touchModelResetSeen = settings.getLong("touch_model_reset", 0L)
         theme = KeyboardTheme.resolve(this, settings)
         darkMode = theme.isDark
         ErrorReporter.install(this)
@@ -1203,6 +1279,15 @@ class PressPopIME : InputMethodService() {
             }
             recordCommittedWord(swipedWord)
             if (!isPasswordField()) learnWord(swipedWord)
+            // Private typing log: hold this swipe until the next word.
+            flushSwipeLog()
+            val sample = keyboardView.lastSwipeSample
+            if (sample != null && typingLogOn() &&
+                (swipedWord == swipedWord.lowercase() || swipedWord == "I") &&
+                !personal.isPersonal(swipedBase)
+            ) {
+                pendingSwipeLog = sample to swipedBase.lowercase()
+            }
             keyboardView.personalWords = personal.allPersonalWords()
             keyboardView.setTypedWord("")
             refreshSuggestions("")
@@ -2003,6 +2088,7 @@ class PressPopIME : InputMethodService() {
     }
 
     private fun saveTouchModel() {
+        if (checkTouchModelReset()) return
         if (touchModelDirty == 0) return
         touchModelDirty = 0
         getSharedPreferences("presspop_settings", MODE_PRIVATE).edit()
@@ -2069,6 +2155,8 @@ class PressPopIME : InputMethodService() {
     }
 
     private fun handleDelete() {
+        // A word deleted right after its swipe was not the word meant.
+        pendingSwipeLog = null
         if (tryUndoLastCorrection()) return
         val ic = currentInputConnection ?: return
         val extracted = try {
@@ -2383,6 +2471,8 @@ class PressPopIME : InputMethodService() {
         if (word.isNotEmpty()) {
             recordCommittedWord(committedWordThisSpace ?: word)
             learnTouches(spaceTaps, spaceGeo, committedWordThisSpace ?: word)
+            flushSwipeLog()
+            logTappedWord(spaceTaps, spaceGeo, committedWordThisSpace ?: word)
         }
         // Keep this word for the same check at the next Space, if it
         // went in exactly as tapped.
@@ -2830,6 +2920,7 @@ class PressPopIME : InputMethodService() {
                 lastCommittedWord = committedHistory.lastOrNull() ?: ""
             }
             recordCommittedWord(swipeAlt.first)
+            pendingSwipeLog = pendingSwipeLog?.let { it.first to swipeAlt.first.lowercase() }
             lastSwipeAlternative = null
             keyboardView.setTypedWord("")
             refreshSuggestions("")
@@ -3218,6 +3309,7 @@ class PressPopIME : InputMethodService() {
         // memory (PersonalDictionary saves a few seconds after
         // the last change, and right now when a field closes).
         if (::personal.isInitialized) personal.flush()
+        flushSwipeLog()
         saveTouchModel()
         // Never leave one field's autofill suggestions
         // showing in the next field/app.
@@ -3246,6 +3338,7 @@ class PressPopIME : InputMethodService() {
         restarting: Boolean
     ) {
         super.onStartInputView(info, restarting)
+        checkTouchModelReset()
         if (gifMode) closeGifPanel()
         // Auto-capitalization only for plain text fields.
         val inputType = info?.inputType ?: InputType.TYPE_CLASS_TEXT

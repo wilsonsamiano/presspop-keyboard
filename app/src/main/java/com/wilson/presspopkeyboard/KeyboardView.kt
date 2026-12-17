@@ -88,6 +88,14 @@ class KeyboardView @JvmOverloads constructor(
     // first, the committed word excluded), so PressPopIME can
     // offer one in the strip as a one-tap swap, like Gboard.
     var lastSwipeAlternatives: List<String> = emptyList()
+
+    /**
+     * The last swipe's path and key geometry, for the opt-in private
+     * typing log (TypingLog). Pixels; PressPopIME turns them into key
+     * units before anything is written.
+     */
+    class SwipeSample(val path: List<TypingLog.P>, val origin: TypingLog.P, val keyW: Float, val keyH: Float)
+    var lastSwipeSample: SwipeSample? = null
         private set
     // Code 50 (Wilson, Nov 18, 2026: "It's not doing a good job
     // predicting what letter I'm trying to hit next based on the
@@ -1042,6 +1050,7 @@ class KeyboardView @JvmOverloads constructor(
     // in lastSwipeAlternatives for the strip, as before.
     private fun shapeMatch(): String? {
         lastSwipeAlternatives = emptyList()
+        lastSwipeSample = null
         lastShapeScoreDp = null
         if (swipePoints.size < 2) return null
         val centers = HashMap<Char, SwipeDecoder.Pt>()
@@ -1065,6 +1074,10 @@ class KeyboardView @JvmOverloads constructor(
         val rows = rowCenters.toList()
         val keyH = if (rows.size >= 2) (rows.last() - rows.first()) / (rows.size - 1) else rowHeight + gap
         if (keyW <= 0f || keyH <= 0f) return null
+        lastSwipeSample = SwipeSample(
+            swipePoints.map { TypingLog.P(it.x, it.y) },
+            TypingLog.origin(centers.values.map { TypingLog.P(it.x, it.y) }), keyW, keyH
+        )
         val (dictWords, dictLower) = Dictionary.swipeCandidates()
         // Sentence context: the IME's ordered predictions first, then
         // the generic bigram table for the previous word.

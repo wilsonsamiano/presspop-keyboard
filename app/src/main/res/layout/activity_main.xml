@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Dec 2026 (Wilson: "a better onboarding when deploying the keyboard to a
+     new user" and "cleanup the app/setting so it nice and easy to
+     understand"): a guided setup at the top until it is finished, then
+     every setting in one of a few plain sections, each with one line on
+     what it does. Every view ID from before is kept, so MainActivity's
+     wiring is unchanged. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -24,344 +30,595 @@
         android:layout_marginTop="8dp"
         android:textSize="16sp" />
 
+    <LinearLayout
+        android:id="@+id/setupCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Set up SafePop"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/setupStep1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Step 1: Turn on SafePop"
+            android:textStyle="bold" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Android lists every keyboard you have. Turn SafePop on there, then come back."
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="14sp" />
+        <Button
+            android:id="@+id/enableButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Open keyboard settings" />
+        <TextView
+            android:id="@+id/setupStep2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Step 2: Make SafePop your keyboard"
+            android:textStyle="bold" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Pick SafePop in the list that opens."
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="14sp" />
+        <Button
+            android:id="@+id/switchButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Choose SafePop" />
+        <TextView
+            android:id="@+id/setupStep3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Step 3: Pick a size"
+            android:textStyle="bold" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Docked sits at the bottom. Floating is a smaller keyboard you can drag anywhere. Micro is a tiny floating keyboard made for swiping; tapping on it is harder. You can change this later under Look and size."
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="14sp" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/sizeDockedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Docked" />
+
+            <Button
+                android:id="@+id/sizeFloatingButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Floating" />
+
+            <Button
+                android:id="@+id/sizeMicroButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Micro" />
+        </LinearLayout>
+        <TextView
+            android:id="@+id/setupStep4"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Step 4: Choose how typos are fixed"
+            android:textStyle="bold" />
+        <Button
+            android:id="@+id/setupAutocorrectButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Autocorrect: Fix clear typos (tap for suggest only)" />
+        <TextView
+            android:id="@+id/setupAutocorrectHelp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="14sp" />
+        <TextView
+            android:id="@+id/setupStep5"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Step 5: Try it"
+            android:textStyle="bold" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Tap the box and type or swipe a few words. Press Backspace right after a fix to undo it."
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="14sp" />
+        <EditText
+            android:id="@+id/tryInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Type or swipe here"
+            android:inputType="textMultiLine|textCapSentences"
+            android:minLines="2" />
+        <Button
+            android:id="@+id/finishSetupButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Done with setup" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/showSetupButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="SafePop is set up (tap to show setup again)"
+        android:visibility="gone" />
+
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="1. Tap Enable, then turn on SafePop Keyboard.\n2. Tap Switch keyboard, then pick SafePop.\n3. Open any text field and type - every key pops up, space included." />
-
+        android:layout_marginTop="32dp"
+        android:text="Typing"
+        android:textSize="20sp"
+        android:textStyle="bold" />
     <Button
-        android:id="@+id/enableButton"
+        android:id="@+id/autocorrectButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="Enable keyboard" />
-
-    <Button
-        android:id="@+id/switchButton"
+        android:text="Autocorrect: Fix clear typos (tap for suggest only)" />
+    <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Switch keyboard" />
-
+        android:text="Fix clear typos: the fix goes in when you press Space or Enter, and SafePop may also fix the word before once the next word makes it clear. Suggest only: your word stays as typed and the fix waits in the strip; tap it to apply. Either way, tap the word on the left of the strip, or press Backspace right away, to undo."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <Button
-        android:id="@+id/updateButton"
+        android:id="@+id/predictiveTouchButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Check for updates" />
-
-    <Button
-        android:id="@+id/installUpdateButton"
+        android:layout_marginTop="8dp"
+        android:text="Predictive touch: On (tap to turn off)" />
+    <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Install update"
-        android:visibility="gone" />
-
+        android:text="A tap in the centre of a key always types that key. A tap near a key\'s edge or between keys types the key that fits the word you are typing, such as Space instead of B right after a whole word."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <Button
-        android:id="@+id/coffeeButton"
+        android:id="@+id/numberRowButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Buy Me a Coffee" />
-
+        android:layout_marginTop="8dp"
+        android:text="Number row: Off (tap to turn on)" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Adds a row of numbers above the letters."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/keySoundsButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Key sounds: On (tap to turn off)" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Plays a soft click on each key press."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:text="Look and size"
+        android:textSize="20sp"
+        android:textStyle="bold" />
     <Button
         android:id="@+id/themeButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Theme: Light (tap for Dark)" />
-
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Light, Dark, or follow the device setting."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <Button
         android:id="@+id/keyboardColorsButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
         android:text="Keyboard colors: Classic (tap to change)" />
-
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Color sets for the keys, including Material You (your wallpaper colors) and the Omarchy themes."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/oneHandedButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Keyboard width: Full (tap for Left-handed)" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Full, left- or right-handed, Floating (drag the bar on top to move it), or Micro, a tiny floating keyboard made for swiping. Tapping on Micro is harder because the keys are small."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:text="Voice typing"
+        android:textSize="20sp"
+        android:textStyle="bold" />
     <Button
         android:id="@+id/micButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Allow microphone for voice typing" />
-
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Needed once so the mic key can hear you."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <Button
         android:id="@+id/voiceModeButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
         android:text="Voice mode: System (tap for Offline)" />
-
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="System uses the device\'s own voice typing. Offline keeps your voice on this device but needs the model below."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <Button
         android:id="@+id/downloadVoiceModelButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Download offline voice model" />
-
-    <Button
-        android:id="@+id/numberRowButton"
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:text="Languages"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+    <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Number row: Off (tap to turn on)" />
-
+        android:text="Built in: English, Tagalog, Spanish. Tap the EN/TL/ES button in the keyboard to cycle languages. For another language, import or download a plain-text word list (one word per line) and it becomes a custom pack."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <Button
-        android:id="@+id/oneHandedButton"
+        android:id="@+id/langEnButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Keyboard width: Full (tap for Left-handed)" />
-
+        android:text="Language: English" />
+    <Button
+        android:id="@+id/langTlButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Language: Tagalog" />
+    <Button
+        android:id="@+id/langEsButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Language: Spanish" />
+    <EditText
+        android:id="@+id/langNameInput"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Custom language name, e.g. French" />
+    <Button
+        android:id="@+id/importLangButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Import word-list file for custom language" />
+    <EditText
+        android:id="@+id/langUrlInput"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Or paste a URL to a word list (one word per line)" />
+    <Button
+        android:id="@+id/downloadLangButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Download custom language pack" />
+    <TextView
+        android:id="@+id/customLangText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:text="Privacy and learning"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+    <Button
+        android:id="@+id/incognitoButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Incognito (don\'t learn): Off (tap to turn on)" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="While Incognito is on, typed words and word pairs are not learned, and clipboard history is not saved. Words you add by hand in My Words still work, and words already learned still show in suggestions."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/typingLogButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Private typing log: Off (tap to turn on)" />
+    <TextView
+        android:id="@+id/typingLogText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Off unless you turn it on. Saves where your taps and swipes land and the word you kept, in a private file on this device only, so typing can be tuned to your hands. Never saves passwords, email or web addresses, numbers, names, or anything typed in Incognito."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/exportSwipeButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Export my swipe data" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Makes a file of your swipes, for sharing to help improve swiping. Only the swipe shape, the keyboard size, and the dictionary word. No names, numbers, sentences, word order, times or device IDs. You see it first and share it yourself; nothing is sent on its own."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:text="Clipboard: tap 📋 in the suggestion strip to paste a recent copy. History is stored on this device only (up to 20 items) and can be cleared from that panel. Clear it after pasting anything sensitive." />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="GIF / sticker search — Tenor API key"
+        android:text="My Words"
         android:textStyle="bold" />
-
     <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Tap GIF in the keyboard, type a search, tap a GIF to insert it (works in apps that accept GIFs, like Messages or WhatsApp). This needs a free Tenor API key — get one from the Tenor developer site and paste it below. Without a key, the GIF panel will tell you so instead of failing silently." />
-
-    <EditText
-        android:id="@+id/tenorInput"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Tenor API key" />
-
-    <Button
-        android:id="@+id/saveTenorButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Save Tenor API key" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="My Words — personal words are never autocorrected and are suggested first. Words you type at least seven times are also learned automatically."
-        android:textStyle="bold" />
-
+        android:text="Personal words are never autocorrected and are suggested first. Words you type at least seven times are also learned automatically."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <TextView
         android:id="@+id/wordsText"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp" />
-
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <EditText
         android:id="@+id/wordInput"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:hint="Type a word, e.g. a name or nickname" />
-
     <Button
         android:id="@+id/addWordButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Add to My Words" />
-
     <Button
         android:id="@+id/removeWordButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Remove from My Words" />
-
-    <Button
-        android:id="@+id/clearAllWordsButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Clear all personal words" />
-
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
         android:text="Select words to remove:"
         android:textStyle="bold" />
-
     <LinearLayout
         android:id="@+id/selectWordsContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical" />
-
     <Button
         android:id="@+id/selectAllWordsButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Select all words" />
-
     <Button
         android:id="@+id/removeSelectedButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Remove selected words" />
-
     <Button
         android:id="@+id/contactsButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:text="Import names from contacts" />
-
     <Button
         android:id="@+id/exportBackupButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:text="Back up My Words (export)" />
-
     <Button
         android:id="@+id/importBackupButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Restore My Words (import backup)" />
-
     <Button
-        android:id="@+id/autoUpdateButton"
+        android:id="@+id/clearAllWordsButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="Auto-check for updates: On (tap to turn off)" />
-
+        android:layout_marginTop="16dp"
+        android:text="Clear all personal data" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Removes My Words, learned words and word pairs, what SafePop learned about where you tap, and the private typing log."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:text="Languages — other people can install their own"
+        android:text="Clipboard"
         android:textStyle="bold" />
-
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Tap 📋 in the suggestion strip to paste a recent copy. History is stored on this device only (up to 20 items) and can be cleared from that panel. Clear it after pasting anything sensitive."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Built in: English, Tagalog, Spanish. Tap the EN/TL/ES button in the keyboard to cycle languages. For another language, import or download a plain-text word list (one word per line) and it becomes a custom pack." />
-
-    <Button
-        android:id="@+id/langEnButton"
+        android:layout_marginTop="32dp"
+        android:text="GIFs"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+    <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Language: English" />
-
-    <Button
-        android:id="@+id/langTlButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Language: Tagalog" />
-
-    <Button
-        android:id="@+id/langEsButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Language: Spanish" />
-
+        android:text="Tap GIF in the keyboard, type a search, tap a GIF to insert it (works in apps that accept GIFs, like Messages or WhatsApp). This needs a free Tenor API key; get one from the Tenor developer site and paste it below."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <EditText
-        android:id="@+id/langNameInput"
+        android:id="@+id/tenorInput"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Custom language name, e.g. French" />
-
+        android:hint="Tenor API key" />
     <Button
-        android:id="@+id/importLangButton"
+        android:id="@+id/saveTenorButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Import word-list file for custom language" />
-
-    <EditText
-        android:id="@+id/langUrlInput"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:hint="Or paste a URL to a word list (one word per line)" />
-
-    <Button
-        android:id="@+id/downloadLangButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Download custom language pack" />
-
-    <TextView
-        android:id="@+id/customLangText"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content" />
-
+        android:text="Save Tenor API key" />
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="32dp"
+        android:text="About and updates"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+    <Button
+        android:id="@+id/updateButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Check for updates" />
+    <Button
+        android:id="@+id/installUpdateButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Install update"
+        android:visibility="gone" />
+    <Button
+        android:id="@+id/autoUpdateButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Auto-check for updates: On (tap to turn off)" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Checks for a new SafePop version when you open this app. Updates install over the one you have, so your words and settings stay."
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
+    <Button
+        android:id="@+id/coffeeButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Buy Me a Coffee" />
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
         android:text="Anonymous error reports"
         android:textStyle="bold" />
-
     <TextView
         android:id="@+id/errorInfoText"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content" />
-
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="4dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp" />
     <Button
         android:id="@+id/errorToggleButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Anonymous error reports: Off (tap to turn on)" />
-
     <Button
         android:id="@+id/sendErrorsButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Send error reports" />
-
     <Button
         android:id="@+id/clearErrorsButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Clear stored error reports" />
-
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="For testing"
+        android:textStyle="bold" />
     <Button
         android:id="@+id/debugButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Debug mode: Off (tap to turn on)" />
-
     <Button
         android:id="@+id/copyDebugButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Copy last debug line" />
-
-    <Button
-        android:id="@+id/keySoundsButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Key sounds: On (tap to turn off)" />
-
-    <Button
-        android:id="@+id/autocorrectButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Autocorrect: Suggest only (tap to auto-replace)" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Suggest only: a typo stays as typed and the fix waits in the strip; tap it to apply. Auto-replace: the fix goes in when you press Space or Enter. Either way, tap the word on the left of the strip, or press Backspace right away, to undo." />
-
-    <Button
-        android:id="@+id/predictiveTouchButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Predictive touch: On (tap to turn off)" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="A tap in the centre of a key always types that key. A tap near a key's edge or between keys types the key that fits the word you are typing, such as Space instead of B right after a whole word." />
-
-    <Button
-        android:id="@+id/incognitoButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Incognito (don't learn): Off (tap to turn on)" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="While Incognito is on, typed words and word pairs are not learned, and clipboard history is not saved. Words you add by hand in My Words still work, and words already learned still show in suggestions." />
 
     </LinearLayout>
 </ScrollView>
