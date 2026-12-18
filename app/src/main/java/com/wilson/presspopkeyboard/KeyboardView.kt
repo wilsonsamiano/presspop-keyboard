@@ -902,8 +902,12 @@ class KeyboardView @JvmOverloads constructor(
         // layoutKeys. 5 is the most rows any mode uses (Letters with
         // the number row, and the number pad), so nothing ever grows
         // or shrinks when switching modes.
-        val h = if (sizeScale < 1f) (dp(52f) * sizeScale * 5 + dp(3f) * 6).roundToInt()
-            else (dp(52f) * 5 + dp(4f) * 6).roundToInt()
+        // Dec 18, 2026: 4 rows tall with the number row off, 5 with it
+        // on or on the number pad (see ViewSettings.keyboardRows). Was
+        // always 5, which stretched the 4 letter rows a fifth too tall.
+        val n = ViewSettings.keyboardRows(mode == KeyboardMode.NUMPAD, showNumberRow)
+        val h = if (sizeScale < 1f) (dp(52f) * sizeScale * n + dp(3f) * (n + 1)).roundToInt()
+            else (dp(52f) * n + dp(4f) * (n + 1)).roundToInt()
         setMeasuredDimension(w, h)
     }
 

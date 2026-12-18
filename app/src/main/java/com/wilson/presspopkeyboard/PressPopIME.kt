@@ -870,7 +870,7 @@ class PressPopIME : InputMethodService() {
             setBackgroundColor(theme.strip)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (56 * resources.displayMetrics.density).toInt()
+                (ViewSettings.STRIP_DP * resources.displayMetrics.density).toInt()
             )
         }
         // Clipboard button at the start of the strip.
@@ -1626,6 +1626,12 @@ class PressPopIME : InputMethodService() {
         val cardW = if (micro) minOf((screenW * 0.5).toInt(), (MICRO_MAX_WIDTH_DP * density).toInt())
             else minOf((screenW * 0.85).toInt(), (560 * density).toInt())
         val radius = 16 * density
+        // Dec 18, 2026: before the layer fix, dragging the card saved a
+        // height of 0 (the layer had no room above the card), which would
+        // now put the card at the very top. Start it at the bottom once.
+        if (!settings.getBoolean("float_layer_fixed", false)) {
+            settings.edit().putFloat("float_y", 1f).putBoolean("float_layer_fixed", true).apply()
+        }
 
         val handle = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1665,7 +1671,23 @@ class PressPopIME : InputMethodService() {
             layoutParams = FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
-        val root = FrameLayout(this).apply {
+        // Android wraps the input view in a frame that is only as tall as
+        // its contents, which overrides any height set here, so the layer
+        // claims the full height while measuring (ViewSettings.floatingLayerHeight).
+        val root = object : FrameLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val mode = View.MeasureSpec.getMode(heightMeasureSpec)
+                val h = ViewSettings.floatingLayerHeight(
+                    View.MeasureSpec.getSize(heightMeasureSpec),
+                    mode != View.MeasureSpec.UNSPECIFIED,
+                    screenH
+                )
+                super.onMeasure(
+                    widthMeasureSpec,
+                    View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+                )
+            }
+        }.apply {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, screenH)
             setBackgroundColor(Color.TRANSPARENT)
             addView(card)
