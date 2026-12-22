@@ -81,6 +81,7 @@ class PressPopIME : InputMethodService() {
         // most 320dp wide, so letter keys are about 30dp square.
         const val MICRO_KEY_SCALE = 0.6f
         const val MICRO_MAX_WIDTH_DP = 320
+        const val DOUBLE_SPACE_MS = 1100L
     }
 
 
@@ -250,6 +251,7 @@ class PressPopIME : InputMethodService() {
         if (isPasswordField()) return
         val w = word.lowercase().trim()
         if (w.isEmpty()) return
+        keepAsTyped = null
         if (lastCommittedWord.isNotEmpty()) {
             personal.notePair(lastCommittedWord, w)
         }
@@ -498,19 +500,24 @@ class PressPopIME : InputMethodService() {
     // paths are called from many places.
     private fun isPasswordField(): Boolean {
         val info = currentInputEditorInfo ?: return false
-        val inputType = info.inputType
-        val fieldClass = inputType and InputType.TYPE_MASK_CLASS
-        val variation = inputType and InputType.TYPE_MASK_VARIATION
-        if (inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0) return true
-        return when (fieldClass) {
-            InputType.TYPE_CLASS_TEXT -> variation ==
-                InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-            InputType.TYPE_CLASS_NUMBER -> variation ==
-                InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            else -> false
-        }
+        // Dec 22, 2026: a chat box that sets "no suggestions" is not a
+        // password. See FieldRules.
+        return FieldRules.isLeftAlone(info.inputType)
+    }
+
+    // Dec 22, 2026: what this keyboard typed, for apps that report their
+    // text late or not at all (see FieldEcho). Every read and edit in
+    // this file goes through currentInputConnection, so wrapping it here
+    // covers all of them. Password fields get the app's own connection:
+    // nothing typed there is kept, not even in memory.
+    private val fieldEcho = FieldEcho()
+    private var echoConnection: EchoConnection? = null
+
+    override fun getCurrentInputConnection(): android.view.inputmethod.InputConnection? {
+        val app = super.getCurrentInputConnection() ?: return null
+        if (FieldRules.isPassword(currentInputEditorInfo?.inputType ?: 0)) return app
+        echoConnection?.let { if (it.app === app) return it }
+        return EchoConnection(app, fieldEcho).also { echoConnection = it }
     }
 
     // Fields the private typing log never records (Dec 2026): password
@@ -520,6 +527,7 @@ class PressPopIME : InputMethodService() {
     private fun isSensitiveField(): Boolean {
         if (isPasswordField()) return true
         val info = currentInputEditorInfo ?: return true
+        if (info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0) return true
         if (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) return true
         val inputType = info.inputType
         if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return true
@@ -1009,6 +1017,7 @@ class PressPopIME : InputMethodService() {
 
         keyboardView.onKey = { key ->
             lastKeyboardEditAt = SystemClock.uptimeMillis()
+            if (key.action != KeyAction.SPACE) lastSpaceTap = 0L
             if (gifMode) {
                 handleGifKey(key)
             } else {
@@ -1391,6 +1400,7 @@ class PressPopIME : InputMethodService() {
 
         keyboardView.onSwipeWord = { word ->
             lastKeyboardEditAt = SystemClock.uptimeMillis()
+            lastSpaceTap = 0L
             // Code 44: a swiped word supersedes any pending
             // correction suggestion from an earlier word.
             pendingCorrection = null
@@ -2255,6 +2265,7 @@ class PressPopIME : InputMethodService() {
     // sentence-start capital, not a name typed mid-sentence.
     private fun autoReplaceGate(typed: String): Boolean {
         if (!autoReplaceOn() || typed.isEmpty() || !autocorrectAllowed()) return false
+        if (typed.lowercase() == keepAsTyped) return false
         if (typed[0].isUpperCase()) {
             val before = try {
                 currentInputConnection?.getTextBeforeCursor(typed.length + 64, 0)?.toString()
@@ -2352,6 +2363,17 @@ class PressPopIME : InputMethodService() {
     // restores the original word in full, and learns it
     // as a personal word so it is never re-corrected.
     // A second Delete then deletes normally.
+    // Fixes undone once with Backspace (lowercase, this session only),
+    // and the one just undone, which the next Space must not fix again.
+    private val undoneOnce = HashSet<String>()
+    private var keepAsTyped: String? = null
+
+    // The word to learn from an undo. Only a capital from a sentence
+    // start is ever autocorrected (see autoReplaceGate), so the capital
+    // is not part of the word: saving "Teh" put it mid-sentence too.
+    private fun undoneWord(typed: String): String =
+        typed.substringBefore(' ').replaceFirstChar { it.lowercase() }
+
     private fun tryUndoLastCorrection(): Boolean {
         if (isPasswordField()) return false
         val corrected = lastCorrected ?: return false
@@ -2371,7 +2393,16 @@ class PressPopIME : InputMethodService() {
         ic.commitText(corrected.first + terminator, 1)
         // A whole-word fix holds two words ("yell you" -> "tell you");
         // only the first was changed, so only it is learned.
-        if (lastCorrectedLearns) personal.addManual(corrected.first.substringBefore(' '))
+        // Dec 22, 2026: one Backspace no longer teaches the word for good.
+        // Backspace after a fix is often just Backspace, and each one
+        // turned autocorrect off for that typo forever ("teh" became a
+        // personal word). The word is kept this time; undoing the same
+        // fix a second time, or tapping the left slot, learns it.
+        if (lastCorrectedLearns) {
+            val kept = undoneWord(corrected.first)
+            if (!undoneOnce.add(kept.lowercase())) personal.addManual(kept)
+            else keepAsTyped = kept.lowercase()
+        }
         undoCommittedSwap(corrected)
         keyboardView.personalWords = personal.allPersonalWords()
         lastCorrected = null
@@ -2449,7 +2480,11 @@ class PressPopIME : InputMethodService() {
         // always lands directly after the word, however many
         // spaces are trailing. Falls back to deleting one space
         // if the field cannot report the text before the cursor.
-        if (word.isEmpty() && now - lastSpaceTap < 400 && !isPasswordField() &&
+        // Dec 22, 2026: any field but a password, as before v53, and
+        // 1.1 seconds between the taps, as on stock Android (was 0.4).
+        // Any other key, swipe or suggestion in between resets it.
+        if (word.isEmpty() && now - lastSpaceTap < DOUBLE_SPACE_MS &&
+            !FieldRules.isPassword(currentInputEditorInfo?.inputType ?: 0) &&
             endsWithWordThenSpaces(ic)
         ) {
             var spacesToDelete = 1
@@ -2578,7 +2613,7 @@ class PressPopIME : InputMethodService() {
                 ic.deleteSurroundingText(word.length, 0)
                 ic.commitText(personalCased, 1)
                 committedWordThisSpace = personalCased
-            } else if (wholeWord && contraction != null) {
+            } else if (wholeWord && contraction != null && word.lowercase() != keepAsTyped) {
                 ic.deleteSurroundingText(word.length, 0)
                 ic.commitText(contraction, 1)
                 // Code 31: show the changed word in a
@@ -3141,6 +3176,7 @@ class PressPopIME : InputMethodService() {
 
     private fun onSuggestionTapped(index: Int) {
         lastKeyboardEditAt = SystemClock.uptimeMillis()
+        lastSpaceTap = 0L
         if (isPasswordField()) return
         val ic = currentInputConnection ?: return
         val view = suggestionViews.getOrNull(index) ?: return
@@ -3189,7 +3225,7 @@ class PressPopIME : InputMethodService() {
             )
             ic.deleteSurroundingText(charsToDrop, 0)
             ic.commitText(restored + terminator, 1)
-            if (lastCorrectedLearns) personal.addManual(corrected.first.substringBefore(' '))
+            if (lastCorrectedLearns) personal.addManual(undoneWord(corrected.first))
             undoCommittedSwap(corrected)
             keyboardView.personalWords = personal.allPersonalWords()
             lastCorrected = null
@@ -3574,6 +3610,18 @@ class PressPopIME : InputMethodService() {
     // own edit, not a move, so it is left alone.
     private var lastKeyboardEditAt = 0L
 
+    // Asks the app itself, not our copy. An app that never shows its
+    // text always looks empty, so it does not count.
+    private fun fieldIsEmpty(): Boolean {
+        val app = super.getCurrentInputConnection() ?: return false
+        return fieldEcho.appShowsText && try {
+            app.getTextBeforeCursor(1, 0)?.isEmpty() == true &&
+                app.getTextAfterCursor(1, 0)?.isEmpty() == true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     override fun onUpdateSelection(
         oldSelStart: Int, oldSelEnd: Int,
         newSelStart: Int, newSelEnd: Int,
@@ -3588,7 +3636,10 @@ class PressPopIME : InputMethodService() {
         // Half a second covers apps that report the field a beat late
         // (the double-capital bug, PR 1): a late report must not end
         // the word, or Shift comes back on for its second letter.
-        if (SystemClock.uptimeMillis() - lastKeyboardEditAt < 500L) return
+        // Dec 22, 2026: unless the app emptied the field (Send), which is
+        // a fresh start however soon it comes.
+        val emptied = newSelStart == 0 && newSelEnd == 0 && oldSelStart > 0 && fieldIsEmpty()
+        if (!emptied && SystemClock.uptimeMillis() - lastKeyboardEditAt < 500L) return
         // The word in progress is still right before the cursor: the
         // app only moved its own bookkeeping, nothing to reset.
         val typed = keyboardView.typedWord
@@ -3596,6 +3647,8 @@ class PressPopIME : InputMethodService() {
             val field = fieldWordBeforeCursor()
             if (field != null && field.lowercase().endsWith(typed)) return
         }
+        fieldEcho.forget()
+        keepAsTyped = null
         pendingCorrection = null
         lastCorrected = null
         lastSwipeAlternative = null
@@ -3628,6 +3681,7 @@ class PressPopIME : InputMethodService() {
         if (::personal.isInitialized) personal.flush()
         flushSwipeLog()
         saveTouchModel()
+        fieldEcho.reset()
         // Never leave one field's autofill suggestions
         // showing in the next field/app.
         clearAutofillRow()
@@ -3655,6 +3709,11 @@ class PressPopIME : InputMethodService() {
         restarting: Boolean
     ) {
         super.onStartInputView(info, restarting)
+        // A restart is the same field; some apps restart after every key.
+        if (!restarting) {
+            fieldEcho.reset()
+            keepAsTyped = null
+        }
         checkTouchModelReset()
         reloadFixMemoryIfChanged()
         if (gifMode) closeGifPanel()

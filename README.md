@@ -152,6 +152,12 @@ Every key, not just letters:
 - **Fixing the word before.** When the next word makes an earlier typo
   clear, SafePop fixes the earlier word too (Fix clear typos), or offers
   the fix in the strip (Suggest only). Backspace right away undoes it.
+- **Autocorrect in more apps (0.2.23).** Autocorrect and double-space
+  period work in chat boxes that ask for "no suggestions" and in apps
+  that report their text late or not at all. The second Space can come
+  up to 1.1 seconds after the first. One Backspace undoes a fix;
+  undoing the same fix twice, or tapping your word in the strip, makes
+  SafePop learn it.
 - **Your own word pairs.** The words you usually type together count in
   the tap and swipe checks, so close calls go your way.
 - **Book word pairs.** Next-word suggestions and the tap and swipe

@@ -160,8 +160,11 @@ android {
         // the full Google Books word-pair table, floating and micro
         // keyboard sizes, Material You and Omarchy themes, swipe-data
         // export, new-user setup and a settings cleanup.
-        versionCode = 56
-        versionName = "0.2.22"
+        // Code 57, Dec 22, 2026 (Wilson): autocorrect and double-space
+        // period work again in chat boxes that ask for no suggestions
+        // and in apps that report their text late or not at all.
+        versionCode = 57
+        versionName = "0.2.23"
     }
 
     signingConfigs {
